@@ -160,7 +160,7 @@ class GroqService:
         models: list[dict[str, Any]] = []
         for m in data:
             mid = str(m.get("id", ""))
-            if not mid or any(skip in mid.lower() for skip in ("whisper", "tts", "guard", "prompt-guard")):
+            if not mid or any(skip in mid.lower() for skip in ("whisper", "tts", "orpheus", "guard", "prompt-guard")):
                 continue
             low = mid.lower()
             is_vision = any(v in low for v in ("vision", "scout", "maverick", "llava"))
@@ -178,7 +178,11 @@ class GroqService:
         # Auto-pick sensible defaults if none set
         if not self._selected_model and models:
             preferred = next(
-                (m["id"] for m in models if "llama-3.3-70b" in m["id"] or "llama-3.1-8b" in m["id"]),
+                (
+                    m["id"]
+                    for m in models
+                    if any(k in m["id"].lower() for k in ("gpt-oss-20b", "qwen", "llama-3.3-70b", "llama-3.1-8b", "gpt-oss-120b"))
+                ),
                 models[0]["id"],
             )
             self._selected_model = preferred
