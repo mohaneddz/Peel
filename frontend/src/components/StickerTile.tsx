@@ -1,7 +1,7 @@
 import React from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Check, Copy, Type } from 'lucide-react';
+import { Check, Copy } from 'lucide-react';
 import type { StickerAnalysis, StickerItem } from '../types';
 
 interface StickerTileProps {
@@ -12,18 +12,18 @@ interface StickerTileProps {
   isInspected: boolean;
   isModified: boolean;
   isDuplicate: boolean;
-  showTags: boolean;
   clusterColor?: string;
-  tileSize: number;
+  tileSize?: number;
+  compact?: boolean;
   onClick: (e: React.MouseEvent) => void;
   onToggleSelect: (e: React.MouseEvent) => void;
 }
 
-const BG_TAG: Record<string, { label: string; cls: string }> = {
-  transparent: { label: 'TR', cls: 'bg-cyan-500/20 text-cyan-200' },
-  white: { label: 'WH', cls: 'bg-white/90 text-zinc-900' },
-  dark: { label: 'DK', cls: 'bg-zinc-800/90 text-zinc-300' },
-  colored: { label: 'CL', cls: 'bg-white/10 text-zinc-300' },
+const BG_PILL: Record<string, { label: string; cls: string }> = {
+  transparent: { label: 'TR', cls: 'bg-[#1D3B45] text-[#6EE7F9]' },
+  white: { label: 'WH', cls: 'bg-[#F2EEE4] text-[#141512]' },
+  dark: { label: 'DK', cls: 'bg-[#26262C] text-[#C4C6BC]' },
+  colored: { label: 'CL', cls: 'bg-[#5B2A86] text-[#F3D9FF]' },
 };
 
 export const StickerTile: React.FC<StickerTileProps> = ({
@@ -34,9 +34,9 @@ export const StickerTile: React.FC<StickerTileProps> = ({
   isInspected,
   isModified,
   isDuplicate,
-  showTags,
   clusterColor,
   tileSize,
+  compact = false,
   onClick,
   onToggleSelect,
 }) => {
@@ -48,16 +48,11 @@ export const StickerTile: React.FC<StickerTileProps> = ({
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
     transition,
-    width: tileSize,
-    height: tileSize,
+    width: tileSize ? `${tileSize}px` : undefined,
     opacity: isDragging ? 0.3 : 1,
   };
 
-  const bgInfo = analysis ? BG_TAG[analysis.background_type] : undefined;
-  const tooltipParts = [`#${index + 1}`];
-  if (sticker.emojis.length) tooltipParts.push(sticker.emojis.join(' '));
-  if (analysis) tooltipParts.push(`BG: ${analysis.background_type}`);
-  if (analysis?.detected_text) tooltipParts.push(`"${analysis.detected_text}"`);
+  const bgInfo = analysis ? BG_PILL[analysis.background_type] : undefined;
 
   return (
     <div
@@ -66,94 +61,100 @@ export const StickerTile: React.FC<StickerTileProps> = ({
       {...attributes}
       {...listeners}
       onClick={onClick}
-      title={tooltipParts.join(' · ')}
-      className={`group relative rounded-2xl border transition-all duration-150 select-none cursor-grab active:cursor-grabbing overflow-hidden checkerboard-subtle flex items-center justify-center p-2 ${
-        isInspected
-          ? 'border-violet-400 ring-2 ring-violet-500/35 bg-violet-500/[0.06]'
-          : isSelected
-            ? 'border-violet-500/80 ring-1 ring-violet-500/30 bg-violet-500/[0.08]'
-            : isDuplicate
-              ? 'border-rose-500/50 hover:border-rose-400'
-              : 'border-white/[0.05] hover:border-white/[0.16] hover:bg-white/[0.03]'
+      className={`group relative rounded-2xl transition-all duration-150 select-none cursor-grab active:cursor-grabbing flex flex-col overflow-hidden ${
+        isSelected
+          ? 'ring-2 ring-[#D7FA79] bg-[#181A14] shadow-[0_0_20px_rgba(215,250,121,0.16)]'
+          : isInspected
+            ? 'ring-2 ring-[#F2EEE4]/80 bg-[#18181D]'
+            : 'ring-1 ring-white/[0.06] bg-[#141418] hover:ring-white/[0.18]'
       }`}
     >
-      {/* Cluster accent line */}
-      {clusterColor && (
-        <div
-          className="absolute bottom-0 inset-x-3 h-[2px] rounded-full opacity-80"
-          style={{ backgroundColor: clusterColor }}
-        />
-      )}
-
-      {/* Selection checkbox (clean circle, visible on hover or when selected) */}
-      <button
-        type="button"
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleSelect(e);
-        }}
-        className={`absolute top-1.5 left-1.5 z-10 w-5 h-5 rounded-full border flex items-center justify-center transition-all cursor-pointer ${
-          isSelected
-            ? 'bg-violet-500 border-violet-400 text-white opacity-100 scale-100'
-            : 'bg-black/55 backdrop-blur-sm border-white/25 text-transparent opacity-0 group-hover:opacity-100 hover:border-white/50'
+      {/* Artwork area */}
+      <div
+        className={`relative w-full aspect-square checkerboard-subtle flex items-center justify-center overflow-hidden ${
+          compact ? 'p-1.5' : 'p-2'
         }`}
       >
-        <Check className="w-3 h-3 stroke-[2.5]" />
-      </button>
-
-      {/* Minimal status dots top-right */}
-      <div className="absolute top-1.5 right-1.5 z-10 flex items-center gap-1">
-        {isModified && (
-          <span
-            title="Modified in draft"
-            className="w-2 h-2 rounded-full bg-amber-400 ring-2 ring-black/60"
+        {clusterColor && (
+          <div
+            className="absolute bottom-0 inset-x-2 h-[2px] rounded-full"
+            style={{ backgroundColor: clusterColor }}
           />
         )}
-        {isDuplicate && (
-          <span
-            title="Duplicate / near-duplicate"
-            className="w-4.5 h-4.5 rounded-full bg-rose-500/90 text-white flex items-center justify-center shadow"
-          >
-            <Copy className="w-2.5 h-2.5" />
-          </span>
-        )}
-        {showTags && analysis?.has_text && (
-          <span
-            title={analysis.detected_text || 'Contains text'}
-            className="w-4.5 h-4.5 rounded-full bg-amber-400/90 text-zinc-950 flex items-center justify-center shadow"
-          >
-            <Type className="w-2.5 h-2.5" />
-          </span>
-        )}
+
+        {/* Top-right selection corner check (exact Peel lime corner badge!) */}
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSelect(e);
+          }}
+          title="Select sticker"
+          className={`absolute top-1.5 right-1.5 z-20 w-5 h-5 rounded-md flex items-center justify-center transition-all cursor-pointer ${
+            isSelected
+              ? 'bg-[#D7FA79] text-[#141512] shadow-md scale-100 opacity-100'
+              : 'bg-black/60 border border-white/25 text-transparent opacity-0 group-hover:opacity-100 hover:border-[#D7FA79]'
+          }`}
+        >
+          <Check className="w-3.5 h-3.5 stroke-[3]" />
+        </button>
+
+        {/* Text "T" badge or Modified / Duplicate indicators */}
+        <div className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1">
+          {isModified && (
+            <span
+              title="Edited in draft"
+              className="w-2 h-2 rounded-full bg-[#D7FA79] ring-2 ring-black/70"
+            />
+          )}
+          {isDuplicate && (
+            <span
+              title="Duplicate / near-duplicate"
+              className="w-4.5 h-4.5 rounded-full bg-rose-500 text-white flex items-center justify-center shadow"
+            >
+              <Copy className="w-2.5 h-2.5" />
+            </span>
+          )}
+          {analysis?.has_text && (
+            <span
+              title={analysis.detected_text ? `OCR: "${analysis.detected_text}"` : 'Has Text'}
+              className="w-4.5 h-4.5 rounded-full bg-amber-400 text-[#141512] text-[9px] font-black flex items-center justify-center shadow"
+            >
+              T
+            </span>
+          )}
+        </div>
+
+        <img
+          src={sticker.preview_url}
+          alt={`Sticker #${index + 1}`}
+          loading="lazy"
+          draggable={false}
+          className="max-w-full max-h-full object-contain transition-transform duration-150 group-hover:scale-[1.04] pointer-events-none"
+        />
       </div>
 
-      {/* Sticker artwork */}
-      <img
-        src={sticker.preview_url}
-        alt={`Sticker #${index + 1}`}
-        loading="lazy"
-        draggable={false}
-        className="max-w-full max-h-full object-contain transition-transform duration-150 group-hover:scale-[1.04] pointer-events-none"
-      />
-
-      {/* Subtle index pill bottom-left (fades in smoothly on hover, or always soft if tags enabled) */}
-      <span
-        className={`absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/60 backdrop-blur-sm text-[10px] font-mono tabular-nums text-zinc-300 transition-opacity ${
-          showTags || isInspected ? 'opacity-90' : 'opacity-0 group-hover:opacity-100'
-        }`}
-      >
-        {index + 1}
-      </span>
-
-      {/* Optional compact BG tag bottom-right */}
-      {showTags && bgInfo && (
-        <span
-          className={`absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md text-[9px] font-semibold tracking-wide backdrop-blur-sm ${bgInfo.cls}`}
-        >
-          {bgInfo.label}
+      {/* Crisp Peel footer strip (#1 · emoji · CL/WH/DK/TR) */}
+      <div className="h-6 px-2 bg-[#0E0E11] border-t border-white/[0.04] flex items-center justify-between gap-1">
+        <span className="font-mono-code text-[10px] text-[#9C9E96] tabular-nums">
+          #{index + 1}
         </span>
-      )}
+        <div className="flex items-center gap-1 min-w-0">
+          {sticker.emojis.length > 0 && (
+            <span className="text-[11px] leading-none truncate max-w-[28px]">
+              {sticker.emojis[0]}
+            </span>
+          )}
+          {bgInfo && (
+            <span
+              className={`px-1.5 py-[1px] rounded text-[9px] font-extrabold tracking-tight leading-tight ${bgInfo.cls}`}
+            >
+              {bgInfo.label}
+            </span>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

@@ -82,9 +82,9 @@ export const DuplicatesModal: React.FC<DuplicatesModalProps> = ({
               step={0.01}
               value={threshold}
               onChange={(e) => setThreshold(parseFloat(e.target.value))}
-              className="flex-1 accent-violet-500"
+              className="flex-1 accent-[#D7FA79]"
             />
-            <span className="text-xs font-mono px-2 py-0.5 rounded bg-zinc-800 text-violet-300 w-12 text-center">
+            <span className="text-xs font-mono-code px-2 py-0.5 rounded bg-[#D7FA79]/15 text-[#D7FA79] w-12 text-center">
               {Math.round(threshold * 100)}%
             </span>
           </div>

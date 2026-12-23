@@ -1,39 +1,37 @@
-# Telegram Sticker Studio
+# peel. — Stickers. Sorted.
 
-A visual web studio for organizing, deduplicating, analyzing, and auto-sorting Telegram sticker packs — with live drag-and-drop, cross-pack swaps, OCR meme text detection, visual similarity clustering, and a safe LIS-minimal Apply engine.
+![peel.](frontend/public/peel-logo.svg)
+
+A tactile, visual web studio for organizing, deduplicating, analyzing, and auto-sorting Telegram sticker packs — built with FastAPI + Telethon + RapidOCR + scikit-learn + React + Tailwind CSS + `@dnd-kit`.
 
 ## Features
 
+- **All Stickers Library & Ripped-Paper Sticker Board**:
+  - **Library (`ALL STICKERS`)**: Browse, search (`Ctrl+K`), filter (`Transparent`, `White BG`, `Has Text`, `No Text`), multi-select, and inspect every sticker across all your loaded packs.
+  - **Board (`STICKER BOARD`)**: Side-by-side multi-pack columns with die-cut pack icons, alternating cream/lime headers, and smooth cross-pack drag-and-drop.
+  - **Floating Bottom Selection Dock**: 1-click **Swap** (even across full 120/120 packs), **Move to Pack**, **Edit Emoji**, and **Delete**, with full Undo/Redo (`Ctrl+Z` / `Ctrl+Y`).
 - **Flexible Telegram Auth**:
-  - **Browser Login**: Enter `API ID`, `API Hash`, and phone number (with OTP + optional 2FA password).
-  - **Local Session Quick-Connect**: Point directly to an existing local `api.json` and Telethon `.session` file (read in-place; never copied or committed).
-  - **Session String**: Reconnect instantly using a Telethon `StringSession`.
-- **Visual Multi-Pack Workspace**:
-  - Load multiple owned packs side-by-side (`Split Columns` or `Focused Pack` view).
-  - Drag-and-drop stickers within packs and across packs (`@dnd-kit`), with full Undo/Redo (`Ctrl+Z` / `Ctrl+Y`).
-  - Multi-select stickers for **1-click Swap** (even across packs), bulk move, or bulk remove.
-  - Inline **Inspector Panel** with checkerboard/white/dark backdrop preview, emoji & keyword editor, slot jump, and top visually similar stickers across all loaded packs.
-- **Visual Analysis & Smart Sorting**:
-  - **Perceptual Hashing (`dHash` + `pHash`) & Visual Embeddings**: Cross-pack duplicate & near-duplicate finder with adjustable similarity slider.
-  - **Background Classifier**: Automatically tags `transparent`, `white`, `dark`, and `colored` backgrounds.
-  - **Local OCR (`RapidOCR`)**: Detects text vs. zero-text stickers and makes meme text searchable across all loaded packs.
-  - **6 Auto-Sort Strategies**: Visual Similarity Chain, Meme Clusters, Background Style, Color Spectrum, No-Text vs. Text Memes, and **Rule-Based Pack Organizer** (e.g., White BG only, Zero Text only, Prioritize Transparent).
-- **Safe Live Apply Engine**:
-  - Dry-run diff preview before touching Telegram (exact counts of transfers, LIS-minimal reorder moves, metadata updates, and removals).
-  - Automatic timestamped backup manifest (`backend/.backups/`) before execution.
-  - Copy-then-remove cross-pack transfers preserving emojis & keywords, retry on `StickersTooMuchError`, and automatic buffer-pack staging to break 120/120 full-pack swap deadlocks.
+  - **Telegram Login**: `API ID`, `API Hash`, phone → OTP → optional 2FA password right in the browser.
+  - **Local Session**: Connect directly to an existing local `api.json` + `.session` file in-place (never copied or committed).
+  - **Session String**: Instant reconnect with a Telethon `StringSession`.
+- **Visual Analysis, Local OCR & Smart Auto-Sort**:
+  - Perceptual hashing (`dHash` + `pHash`) + multi-scale visual embeddings for cross-pack duplicate & near-duplicate detection.
+  - Automatic background tagging (`TR`, `WH`, `DK`, `CL`) and local CPU OCR (`RapidOCR`) for `Has Text` / `No Text` filtering and meme-text search.
+  - 6 Auto-Sort modes: Visual Similarity Chain, Meme Clusters, Background Style, Color Spectrum, Text vs. No-Text, and **Rule-Based Pack Organizer**.
+- **Safe Sync to Telegram Engine**:
+  - Dry-run diff preview, automatic pre-apply backup (`backend/.backups/`), copy-then-remove transfers preserving emojis & keywords, `StickersTooMuchError` retry backoff, buffer-pack staging for 120/120 full-pack swaps, and LIS-minimal within-pack reordering.
 
 ## Quick Start
 
-### One-command dev launch (Backend + Vite HMR)
+### Dev Mode (Backend + Vite HMR)
 ```powershell
 .\start.ps1
 ```
-Then open `http://localhost:5173`.
+Open `http://localhost:5173`.
 
-### Single-server production mode (Backend serves built frontend)
+### Single-Server Mode (Backend serves built frontend)
 ```powershell
 cd backend
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
-Then open `http://127.0.0.1:8000`.
+Open `http://127.0.0.1:8000`.

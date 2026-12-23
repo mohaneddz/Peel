@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Telegram Sticker Studio API",
+    title="Peel — Stickers. Sorted. API",
     version="1.0.0",
     lifespan=lifespan,
 )

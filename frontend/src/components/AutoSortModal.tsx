@@ -158,8 +158,8 @@ export const AutoSortModal: React.FC<AutoSortModalProps> = ({
                 onClick={() => setStrategy(s.id)}
                 className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
                   strategy === s.id
-                    ? 'bg-violet-500/15 border-violet-500/60'
-                    : 'bg-zinc-950/60 border-zinc-800 hover:border-zinc-700'
+                    ? 'bg-[#D7FA79]/12 border-[#D7FA79]'
+                    : 'bg-[#0B0B0D]/80 border-white/[0.08] hover:border-white/[0.2]'
                 }`}
               >
                 <div className="flex items-center gap-2 mb-1">
@@ -184,8 +184,8 @@ export const AutoSortModal: React.FC<AutoSortModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setScope('per_pack')}
-                  className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                    scope === 'per_pack' ? 'bg-violet-600 text-white' : 'text-zinc-400'
+                  className={`px-3 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                    scope === 'per_pack' ? 'bg-[#D7FA79] text-[#141512]' : 'text-zinc-400'
                   }`}
                 >
                   Per Pack
@@ -193,8 +193,8 @@ export const AutoSortModal: React.FC<AutoSortModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setScope('across_packs')}
-                  className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                    scope === 'across_packs' ? 'bg-violet-600 text-white' : 'text-zinc-400'
+                  className={`px-3 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                    scope === 'across_packs' ? 'bg-[#D7FA79] text-[#141512]' : 'text-zinc-400'
                   }`}
                 >
                   Across Packs
@@ -251,7 +251,7 @@ export const AutoSortModal: React.FC<AutoSortModalProps> = ({
             type="button"
             disabled={running}
             onClick={handleRun}
-            className="px-5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer"
+            className="px-5 py-2 rounded-xl bg-[#D7FA79] hover:bg-[#E3FF94] disabled:opacity-50 text-[#141512] text-xs font-extrabold flex items-center gap-2 cursor-pointer"
           >
             {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
             {running ? 'Analyzing & Sorting...' : 'Apply to Draft'}

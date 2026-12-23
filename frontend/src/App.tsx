@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext,
   DragOverlay,
   PointerSensor,
   closestCenter,
-  useDroppable,
   useSensor,
   useSensors,
   type DragEndEvent,
@@ -14,6 +13,10 @@ import {
 import { SortableContext, arrayMove, rectSortingStrategy } from '@dnd-kit/sortable';
 import {
   ArrowLeftRight,
+  ArrowUpRight,
+  Ban,
+  Check,
+  Clock,
   Columns3,
   Copy,
   FolderInput,
@@ -21,14 +24,16 @@ import {
   LayoutGrid,
   Loader2,
   LogOut,
+  Plus,
   Redo2,
-  Rocket,
   RotateCcw,
   ScanSearch,
   Search,
-  Sparkles,
-  Tag,
+  Send,
+  Smile,
+  Square,
   Trash2,
+  Type,
   Undo2,
   Wand2,
   X,
@@ -37,9 +42,16 @@ import { api } from './api';
 import { ApplyModal } from './components/ApplyModal';
 import { AuthScreen } from './components/AuthScreen';
 import { AutoSortModal } from './components/AutoSortModal';
+import { BoardColumn } from './components/BoardColumn';
 import { DuplicatesModal } from './components/DuplicatesModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { PackSelectorModal } from './components/PackSelectorModal';
+import {
+  PeelCornerPeek,
+  PeelCrownDoodle,
+  PeelLogo,
+  PeelMascotWatermark,
+} from './components/PeelBrand';
 import { StickerTile } from './components/StickerTile';
 import type {
   AuthStatusResponse,
@@ -53,9 +65,11 @@ import type {
 } from './types';
 
 const CLUSTER_COLORS = [
-  '#a78bfa', '#f472b6', '#38bdf8', '#34d399', '#fbbf24',
-  '#fb7185', '#818cf8', '#2dd4bf', '#f97316', '#c084fc',
+  '#D7FA79', '#f472b6', '#38bdf8', '#34d399', '#fbbf24',
+  '#fb7185', '#a78bfa', '#2dd4bf', '#f97316', '#c084fc',
 ];
+
+type NavSection = 'library' | 'board' | 'edited' | 'pack';
 
 function clonePacks(packs: LoadedPack[]): LoadedPack[] {
   return packs.map((p) => ({
@@ -68,76 +82,6 @@ function clonePacks(packs: LoadedPack[]): LoadedPack[] {
   }));
 }
 
-interface DroppablePackColumnProps {
-  pack: LoadedPack;
-  children: React.ReactNode;
-  fullWidth?: boolean;
-}
-
-const DroppablePackColumn: React.FC<DroppablePackColumnProps> = ({
-  pack,
-  children,
-  fullWidth,
-}) => {
-  const { setNodeRef, isOver } = useDroppable({
-    id: `pack:${pack.short_name}`,
-    data: { pack: pack.short_name },
-  });
-
-  const overCap = pack.stickers.length > pack.capacity;
-  const fullCap = pack.stickers.length === pack.capacity;
-
-  return (
-    <section
-      ref={setNodeRef}
-      className={`flex flex-col rounded-3xl border transition-all duration-150 bg-[#101013] overflow-hidden ${
-        fullWidth ? 'w-full h-full' : 'w-[420px] shrink-0 h-full'
-      } ${
-        isOver
-          ? 'border-violet-500/70 ring-2 ring-violet-500/20'
-          : overCap
-            ? 'border-rose-500/50'
-            : 'border-white/[0.06]'
-      }`}
-    >
-      <div className="px-4 py-3.5 border-b border-white/[0.05] flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-white/[0.04] border border-white/[0.06] flex items-center justify-center overflow-hidden shrink-0">
-            <img
-              src={`/api/packs/${pack.short_name}/icon`}
-              alt=""
-              loading="lazy"
-              className="w-6.5 h-6.5 object-contain"
-              onError={(e) => {
-                (e.currentTarget as HTMLImageElement).style.display = 'none';
-              }}
-            />
-          </div>
-          <div className="min-w-0">
-            <h3 className="text-[13px] font-semibold text-zinc-100 truncate leading-tight">
-              {pack.title}
-            </h3>
-            <div className="text-[11px] text-zinc-500 truncate mt-0.5">@{pack.short_name}</div>
-          </div>
-        </div>
-
-        <span
-          className={`text-[11px] tabular-nums font-medium px-2 py-0.5 rounded-full border shrink-0 ${
-            overCap
-              ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
-              : fullCap
-                ? 'bg-amber-500/10 border-amber-500/25 text-amber-300/90'
-                : 'bg-white/[0.04] border-white/[0.06] text-zinc-400'
-          }`}
-        >
-          {pack.stickers.length}/{pack.capacity}
-        </span>
-      </div>
-      <div className="flex-1 overflow-y-auto p-3.5">{children}</div>
-    </section>
-  );
-};
-
 export function App() {
   const [auth, setAuth] = useState<AuthStatusResponse | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -146,7 +90,7 @@ export function App() {
   const [showPackSelector, setShowPackSelector] = useState(false);
   const [loadingPacks, setLoadingPacks] = useState(false);
 
-  // Live snapshot vs editable draft + undo/redo stack
+  // Live snapshot vs editable draft + undo/redo
   const [livePacks, setLivePacks] = useState<LoadedPack[]>([]);
   const [packs, setPacks] = useState<LoadedPack[]>([]);
   const [removedDocIds, setRemovedDocIds] = useState<string[]>([]);
@@ -159,13 +103,12 @@ export function App() {
   const [dupGroups, setDupGroups] = useState<DuplicateGroup[]>([]);
   const [clusterMap, setClusterMap] = useState<Record<string, number>>({});
 
-  // UI state
+  // Navigation & UI state
+  const [navSection, setNavSection] = useState<NavSection>('library');
+  const [focusedPackSlug, setFocusedPackSlug] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
-  const [viewMode, setViewMode] = useState<'columns' | 'focused'>('columns');
-  const [focusedPackSlug, setFocusedPackSlug] = useState<string | null>(null);
-  const [tileSize, setTileSize] = useState(90);
-  const [showTags, setShowTags] = useState(false);
+  const [tileSize, setTileSize] = useState(112);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [inspectedId, setInspectedId] = useState<string | null>(null);
@@ -176,9 +119,11 @@ export function App() {
   const [showApply, setShowApply] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3800);
+    setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3600);
   }, []);
 
   useEffect(() => {
@@ -289,7 +234,10 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (e.shiftKey) handleRedo();
         else handleUndo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
@@ -361,6 +309,7 @@ export function App() {
 
   const pendingChangeCount = modifiedSet.size + removedDocIds.length;
 
+  // DnD
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   );
@@ -434,6 +383,7 @@ export function App() {
     }
   };
 
+  // Sticker operations
   const handleSwap = (idA: string, idB: string) => {
     if (idA === idB) return;
     const next = clonePacks(packs);
@@ -453,7 +403,7 @@ export function App() {
     locA.p.stickers[locA.i] = stB;
     locB.p.stickers[locB.i] = stA;
     commitDraft(next);
-    showToast('Swapped stickers');
+    showToast('Swapped stickers!');
   };
 
   const handleMoveToPack = (docIds: string[], targetSlug: string) => {
@@ -520,7 +470,7 @@ export function App() {
     commitDraft(next, nextRemoved);
     setSelectedIds((prev) => prev.filter((id) => !idSet.has(id)));
     if (inspectedId && idSet.has(inspectedId)) setInspectedId(null);
-    showToast(`Marked ${docIds.length} sticker${docIds.length === 1 ? '' : 's'} for removal`);
+    showToast(`Marked ${docIds.length} sticker${docIds.length === 1 ? '' : 's'} for deletion`);
   };
 
   const handleApplyAutoSort = (res: AutoSortResponse) => {
@@ -546,6 +496,7 @@ export function App() {
   const matchesFilter = useCallback(
     (s: StickerItem, packTitle: string): boolean => {
       const a = analysisMap[s.doc_id];
+      if (navSection === 'edited' && !modifiedSet.has(s.doc_id)) return false;
       if (filterMode === 'transparent' && a?.background_type !== 'transparent') return false;
       if (filterMode === 'white' && a?.background_type !== 'white') return false;
       if (filterMode === 'dark' && a?.background_type !== 'dark') return false;
@@ -565,7 +516,7 @@ export function App() {
         s.doc_id.includes(q)
       );
     },
-    [analysisMap, filterMode, duplicateDocSet, modifiedSet, searchQuery]
+    [analysisMap, navSection, filterMode, duplicateDocSet, modifiedSet, searchQuery]
   );
 
   const toggleSelect = (docId: string) => {
@@ -574,11 +525,28 @@ export function App() {
     );
   };
 
+  // Flat list of visible stickers for Library / Edited / Single-Pack views
+  const flatVisibleItems = useMemo(() => {
+    const sourcePacks =
+      navSection === 'pack' && focusedPackSlug
+        ? packs.filter((p) => p.short_name === focusedPackSlug)
+        : packs;
+    const out: { sticker: StickerItem; packTitle: string; index: number }[] = [];
+    for (const p of sourcePacks) {
+      p.stickers.forEach((s, idx) => {
+        if (matchesFilter(s, p.title)) {
+          out.push({ sticker: s, packTitle: p.title, index: idx });
+        }
+      });
+    }
+    return out;
+  }, [packs, navSection, focusedPackSlug, matchesFilter]);
+
   if (checkingAuth) {
     return (
-      <div className="h-screen w-full bg-[#09090b] flex items-center justify-center text-zinc-400 gap-2.5 text-xs">
-        <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
-        Connecting to Sticker Studio...
+      <div className="h-screen w-full bg-[#0B0B0D] flex items-center justify-center text-[#9C9E96] gap-2.5 text-xs">
+        <Loader2 className="w-4 h-4 animate-spin text-[#D7FA79]" />
+        Waking up peel...
       </div>
     );
   }
@@ -592,492 +560,747 @@ export function App() {
     ? packs.find((p) => p.short_name === inspectedInfo.packSlug) || null
     : null;
   const activeDragInfo = activeDragId ? stickerLookup.get(activeDragId) : null;
+  const activeFocusedPack =
+    navSection === 'pack' && focusedPackSlug
+      ? packs.find((p) => p.short_name === focusedPackSlug) || null
+      : null;
 
-  const visiblePacks =
-    viewMode === 'focused' && focusedPackSlug
-      ? packs.filter((p) => p.short_name === focusedPackSlug)
-      : packs;
+  const heroEyebrow =
+    navSection === 'board'
+      ? 'BOARD'
+      : navSection === 'pack'
+        ? 'STICKER PACK'
+        : navSection === 'edited'
+          ? 'DRAFT CHANGES'
+          : 'LIBRARY';
+
+  const heroTitle =
+    navSection === 'board'
+      ? 'STICKER BOARD'
+      : navSection === 'edited'
+        ? 'RECENTLY EDITED'
+        : navSection === 'pack' && activeFocusedPack
+          ? activeFocusedPack.title.toUpperCase()
+          : 'ALL STICKERS';
+
+  const heroSubtitle =
+    navSection === 'board'
+      ? 'Organize, drag, swap and curate across your Telegram sticker packs.'
+      : navSection === 'pack' && activeFocusedPack
+        ? `${activeFocusedPack.stickers.length} / ${activeFocusedPack.capacity} stickers · @${activeFocusedPack.short_name}`
+        : `${allDocIds.length} stickers across ${packs.length} loaded ${packs.length === 1 ? 'pack' : 'packs'}`;
 
   return (
-    <div className="h-screen w-full bg-[#09090b] text-zinc-100 flex flex-col overflow-hidden">
-      {/* Slim Glass Header */}
-      <header className="h-13 px-5 border-b border-white/[0.06] bg-[#0c0c0f]/90 backdrop-blur-md flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-violet-500 to-fuchsia-600 flex items-center justify-center shrink-0 shadow-sm shadow-violet-500/20">
-            <Sparkles className="w-3.5 h-3.5 text-white" />
+    <div className="h-screen w-full bg-[#0B0B0D] text-[#F4F4F0] flex overflow-hidden">
+      {/* LEFT PEEL SIDEBAR */}
+      <aside className="w-[244px] shrink-0 bg-[#0D0D10] border-r border-white/[0.07] flex flex-col justify-between overflow-hidden">
+        <div className="flex flex-col min-h-0 flex-1">
+          {/* Logo Header */}
+          <div className="px-4 pt-5 pb-4">
+            <PeelLogo compact />
           </div>
-          <span className="font-semibold text-[13px] tracking-tight text-white">
-            Sticker Studio
-          </span>
 
-          <div className="h-4 w-px bg-white/[0.08] mx-0.5" />
+          {/* LIBRARY NAV */}
+          <div className="px-3 space-y-1">
+            <div className="px-2.5 pb-1 text-[10px] font-mono-code font-semibold tracking-[0.16em] text-[#7A7C74] uppercase">
+              Library
+            </div>
 
-          <button
-            type="button"
-            onClick={() => setShowPackSelector(true)}
-            className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-xs font-medium text-zinc-200 flex items-center gap-2 transition cursor-pointer"
-          >
-            {packs.length > 0 ? (
-              <div className="flex -space-x-1.5">
-                {packs.slice(0, 3).map((p) => (
-                  <img
-                    key={p.short_name}
-                    src={`/api/packs/${p.short_name}/icon`}
-                    alt=""
-                    className="w-4.5 h-4.5 rounded-md bg-zinc-900 ring-1 ring-[#0c0c0f] object-contain"
-                  />
-                ))}
-              </div>
-            ) : (
-              <Layers className="w-3.5 h-3.5 text-violet-400" />
-            )}
-            <span>
-              {packs.length === 0
-                ? 'Choose Packs'
-                : `${packs.length} ${packs.length === 1 ? 'Pack' : 'Packs'}`}
-            </span>
-          </button>
-        </div>
-
-        {/* Center Undo/Redo */}
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            disabled={historyPast.length === 0}
-            onClick={handleUndo}
-            title="Undo (Ctrl+Z)"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-25 transition cursor-pointer"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={historyFuture.length === 0}
-            onClick={handleRedo}
-            title="Redo (Ctrl+Y)"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-25 transition cursor-pointer"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-          </button>
-          {pendingChangeCount > 0 && (
             <button
               type="button"
-              onClick={() => {
-                commitDraft(clonePacks(livePacks), []);
-                showToast('Draft reset to live Telegram state');
-              }}
-              title="Reset draft changes"
-              className="ml-1 px-2 py-1 rounded-lg text-[11px] text-zinc-400 hover:text-white hover:bg-white/[0.06] flex items-center gap-1 transition cursor-pointer"
+              onClick={() => setNavSection('library')}
+              className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between transition cursor-pointer ${
+                navSection === 'library'
+                  ? 'bg-[#D7FA79] text-[#141512] shadow-[0_4px_16px_rgba(215,250,121,0.2)]'
+                  : 'text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white'
+              }`}
             >
-              <RotateCcw className="w-3 h-3" />
-              Reset
+              <span className="flex items-center gap-2.5">
+                <LayoutGrid className="w-4 h-4" />
+                ALL STICKERS
+              </span>
+              <span className="font-mono-code text-[11px] tabular-nums">{allDocIds.length}</span>
             </button>
-          )}
-        </div>
 
-        {/* Right Actions */}
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            disabled={packs.length === 0}
-            onClick={() => setShowApply(true)}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
-              pendingChangeCount > 0
-                ? 'bg-white text-zinc-950 hover:bg-zinc-200 shadow-sm'
-                : 'bg-white/[0.05] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.08]'
-            }`}
-          >
-            <Rocket className="w-3.5 h-3.5" />
-            Apply
-            {pendingChangeCount > 0 && (
-              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-zinc-900/15 text-[10px] font-mono tabular-nums">
+            <button
+              type="button"
+              onClick={() => setNavSection('board')}
+              className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between transition cursor-pointer ${
+                navSection === 'board'
+                  ? 'bg-[#D7FA79] text-[#141512] shadow-[0_4px_16px_rgba(215,250,121,0.2)]'
+                  : 'text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Columns3 className="w-4 h-4" />
+                STICKER BOARD
+              </span>
+              <span className="font-mono-code text-[11px] tabular-nums">{packs.length}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowDuplicates(true)}
+              className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white flex items-center justify-between transition cursor-pointer"
+            >
+              <span className="flex items-center gap-2.5">
+                <Copy className="w-4 h-4" />
+                DUPLICATES
+              </span>
+              <span
+                className={`font-mono-code text-[10px] px-1.5 py-0.5 rounded-full tabular-nums ${
+                  duplicateDocSet.size > 0
+                    ? 'bg-white/[0.1] text-[#D7FA79]'
+                    : 'text-[#7A7C74]'
+                }`}
+              >
+                {duplicateDocSet.size}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNavSection('edited')}
+              className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between transition cursor-pointer ${
+                navSection === 'edited'
+                  ? 'bg-[#D7FA79] text-[#141512]'
+                  : 'text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Clock className="w-4 h-4" />
+                RECENTLY EDITED
+              </span>
+              <span className="font-mono-code text-[11px] tabular-nums">
                 {pendingChangeCount}
               </span>
+            </button>
+          </div>
+
+          <div className="mx-4 my-3.5 h-px bg-white/[0.07]" />
+
+          {/* YOUR PACKS LIST (with die-cut sticker icons!) */}
+          <div className="px-3 flex-1 min-h-0 flex flex-col">
+            <div className="px-2 pb-2 flex items-center justify-between">
+              <span className="text-[10px] font-mono-code font-bold tracking-[0.16em] text-[#F4F4F0] uppercase">
+                Your Packs
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowPackSelector(true)}
+                title="Choose / load sticker packs"
+                className="w-6 h-6 rounded-lg bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] flex items-center justify-center transition cursor-pointer shadow-sm"
+              >
+                <Plus className="w-4 h-4 stroke-[2.8]" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
+              {packs.map((p) => {
+                const isActive = navSection === 'pack' && focusedPackSlug === p.short_name;
+                const pct = Math.min(100, Math.round((p.stickers.length / p.capacity) * 100));
+                return (
+                  <button
+                    key={p.short_name}
+                    type="button"
+                    onClick={() => {
+                      setFocusedPackSlug(p.short_name);
+                      setNavSection('pack');
+                    }}
+                    className={`w-full text-left px-2 py-1.5 rounded-xl border transition flex items-center gap-2.5 cursor-pointer ${
+                      isActive
+                        ? 'bg-white/[0.08] border-[#D7FA79]/40'
+                        : 'bg-transparent border-transparent hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <img
+                      src={`/api/packs/${p.short_name}/icon`}
+                      alt=""
+                      loading="lazy"
+                      className="w-9 h-9 object-contain sticker-cutout shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-[#F4F4F0] truncate">
+                        {p.title}
+                      </div>
+                      <div className="text-[10px] font-mono-code text-[#8A8C84] tabular-nums">
+                        {p.stickers.length} / {p.capacity}
+                      </div>
+                      <div className="mt-1 h-[3px] w-full bg-white/[0.08] rounded-full overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#D7FA79]"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+
+              {packs.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowPackSelector(true)}
+                  className="w-full py-6 px-3 rounded-2xl border border-dashed border-white/[0.12] hover:border-[#D7FA79]/60 text-xs text-[#9C9E96] hover:text-[#D7FA79] transition cursor-pointer"
+                >
+                  + Load your Telegram packs
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Corner Peeking Peel Mascot */}
+        <PeelCornerPeek />
+      </aside>
+
+      {/* MAIN CANVAS */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {/* Slim Top Strip */}
+        <header className="h-11 px-5 border-b border-white/[0.06] bg-[#0B0B0D] flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setNavSection('library')}
+              className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                navSection !== 'board'
+                  ? 'bg-white/[0.08] border border-white/[0.12] text-white'
+                  : 'text-[#8A8C84] hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 text-[#D7FA79]" />
+              Packs ({packs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setNavSection('board')}
+              className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                navSection === 'board'
+                  ? 'bg-white/[0.08] border border-white/[0.12] text-white'
+                  : 'text-[#8A8C84] hover:text-white'
+              }`}
+            >
+              <Columns3 className="w-3.5 h-3.5 text-[#D7FA79]" />
+              Board
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {/* Undo / Redo */}
+            <div className="flex items-center bg-white/[0.04] rounded-lg border border-white/[0.07] p-0.5">
+              <button
+                type="button"
+                disabled={historyPast.length === 0}
+                onClick={handleUndo}
+                title="Undo (Ctrl+Z)"
+                className="p-1 rounded text-[#C4C6BC] hover:text-white disabled:opacity-25 cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={historyFuture.length === 0}
+                onClick={handleRedo}
+                title="Redo (Ctrl+Y)"
+                className="p-1 rounded text-[#C4C6BC] hover:text-white disabled:opacity-25 cursor-pointer"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {pendingChangeCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  commitDraft(clonePacks(livePacks), []);
+                  showToast('Draft reset to live Telegram state');
+                }}
+                className="px-2 py-1 rounded-lg text-[11px] text-[#9C9E96] hover:text-white hover:bg-white/[0.06] flex items-center gap-1 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset
+              </button>
             )}
-          </button>
 
-          <div className="h-4 w-px bg-white/[0.08]" />
+            <div className="h-4 w-px bg-white/[0.08]" />
 
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="hidden sm:inline truncate max-w-[110px] text-zinc-400 font-medium">
+            <span className="text-xs text-[#9C9E96] font-medium hidden sm:inline">
               {auth.user?.first_name || auth.user?.username || 'Connected'}
             </span>
             <button
               type="button"
               onClick={handleLogout}
               title="Disconnect Telegram session"
-              className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-white/[0.06] transition cursor-pointer"
+              className="p-1.5 rounded-lg text-[#7A7C74] hover:text-rose-400 hover:bg-white/[0.05] transition cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
             </button>
           </div>
-        </div>
-      </header>
+        </header>
 
-      {/* Clean Single-Row Toolbar */}
-      {packs.length > 0 && (
-        <div className="h-12 px-5 border-b border-white/[0.05] bg-[#0a0a0d] flex items-center justify-between gap-3 shrink-0 overflow-x-auto">
-          <div className="flex items-center gap-2.5 min-w-0">
-            {/* Search */}
-            <div className="relative w-52 shrink-0">
-              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search emoji, tags, text..."
-                className="w-full pl-8 pr-6 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.06] text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-violet-500/60 transition"
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
+        {/* HERO HEADER */}
+        <div className="px-6 pt-5 pb-3.5 relative flex items-center justify-between gap-4 shrink-0 overflow-hidden">
+          <PeelMascotWatermark className="w-44 h-28 absolute left-[42%] -top-1 hidden lg:block" />
 
-            {/* Compact Filter Dropdown + Quick Pills */}
-            <div className="flex items-center gap-0.5 bg-white/[0.03] p-0.5 rounded-xl border border-white/[0.06] shrink-0">
-              {(
-                [
-                  ['all', 'All'],
-                  ['transparent', 'Transparent'],
-                  ['white', 'White'],
-                  ['has_text', 'Text'],
-                  ['no_text', 'No Text'],
-                  ['duplicates', `Dupes${duplicateDocSet.size ? ` · ${duplicateDocSet.size}` : ''}`],
-                  ['modified', `Edited${modifiedSet.size ? ` · ${modifiedSet.size}` : ''}`],
-                ] as [FilterMode, string][]
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setFilterMode(mode)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition whitespace-nowrap cursor-pointer ${
-                    filterMode === mode
-                      ? 'bg-white/[0.11] text-white'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+          <div className="relative z-10 min-w-0">
+            <div className="text-[10px] font-mono-code tracking-[0.22em] text-[#8A8C84] uppercase mb-0.5">
+              {heroEyebrow}
             </div>
+            <div className="flex items-start gap-1.5">
+              <h1 className="font-display font-extrabold text-[38px] leading-[0.95] text-[#F4F4F0] tracking-[-0.04em] truncate">
+                {heroTitle}
+              </h1>
+              <PeelCrownDoodle className="w-7 h-7 shrink-0 -mt-2" />
+            </div>
+            <p className="text-xs text-[#9C9E96] mt-1.5">{heroSubtitle}</p>
           </div>
 
-          {/* Right Tools */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowTags((v) => !v)}
-              title="Toggle background & index overlays on tiles"
-              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 transition cursor-pointer ${
-                showTags
-                  ? 'bg-white/[0.1] border-white/[0.14] text-white'
-                  : 'bg-white/[0.03] border-white/[0.06] text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Tag className="w-3 h-3" />
-              Tags
-            </button>
-
+          {/* Right Hero Actions + Signature Torn-Paper Sync CTA */}
+          <div className="relative z-10 flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => runAnalysis(allDocIds)}
-              disabled={analyzing}
-              title="Re-run visual analysis & OCR"
-              className="px-2.5 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] text-[11px] font-medium text-zinc-300 flex items-center gap-1.5 transition cursor-pointer"
+              disabled={analyzing || packs.length === 0}
+              className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-semibold text-[#E2E4DC] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
             >
               {analyzing ? (
-                <Loader2 className="w-3 h-3 animate-spin text-violet-400" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D7FA79]" />
               ) : (
-                <ScanSearch className="w-3 h-3 text-zinc-400" />
+                <ScanSearch className="w-3.5 h-3.5 text-[#D7FA79]" />
               )}
               {analyzing ? 'Scanning' : 'Analyze'}
             </button>
 
             <button
               type="button"
-              onClick={() => setShowDuplicates(true)}
-              className="px-2.5 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] text-[11px] font-medium text-zinc-200 flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <Copy className="w-3 h-3 text-rose-400" />
-              Dupes
-            </button>
-
-            <button
-              type="button"
               onClick={() => setShowAutoSort(true)}
-              className="px-2.5 py-1.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-[11px] font-medium text-violet-200 flex items-center gap-1.5 transition cursor-pointer"
+              disabled={packs.length === 0}
+              className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-semibold text-[#E2E4DC] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
             >
-              <Wand2 className="w-3 h-3 text-violet-300" />
+              <Wand2 className="w-3.5 h-3.5 text-[#D7FA79]" />
               Auto-Sort
             </button>
 
-            <div className="h-4 w-px bg-white/[0.08] mx-0.5" />
-
-            <div className="flex items-center bg-white/[0.03] p-0.5 rounded-xl border border-white/[0.06]">
-              <button
-                type="button"
-                onClick={() => setViewMode('columns')}
-                title="Split Columns"
-                className={`p-1.5 rounded-lg transition cursor-pointer ${
-                  viewMode === 'columns' ? 'bg-white/[0.11] text-white' : 'text-zinc-500 hover:text-zinc-300'
-                }`}
-              >
-                <Columns3 className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('focused')}
-                title="Focused Pack"
-                className={`p-1.5 rounded-lg transition cursor-pointer ${
-                  viewMode === 'focused' ? 'bg-white/[0.11] text-white' : 'text-zinc-500 hover:text-zinc-300'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <input
-              type="range"
-              min={68}
-              max={132}
-              value={tileSize}
-              onChange={(e) => setTileSize(Number(e.target.value))}
-              title="Tile size"
-              className="w-16 accent-violet-500 opacity-75 hover:opacity-100 transition"
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Bulk Selection Bar */}
-      {selectedIds.length > 0 && (
-        <div className="px-5 py-2 bg-violet-500/[0.12] border-b border-violet-500/25 flex items-center justify-between gap-3 shrink-0">
-          <div className="text-xs text-violet-200 font-medium tabular-nums">
-            <span className="text-white font-semibold">{selectedIds.length}</span> selected
-          </div>
-          <div className="flex items-center gap-2">
-            {selectedIds.length === 2 && (
-              <button
-                type="button"
-                onClick={() => {
-                  handleSwap(selectedIds[0], selectedIds[1]);
-                  setSelectedIds([]);
-                }}
-                className="px-3 py-1 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
-              >
-                <ArrowLeftRight className="w-3.5 h-3.5" />
-                Swap
-              </button>
-            )}
-            <div className="flex items-center gap-1.5">
-              <FolderInput className="w-3.5 h-3.5 text-violet-300" />
-              <select
-                defaultValue=""
-                onChange={(e) => {
-                  if (e.target.value) {
-                    handleMoveToPack(selectedIds, e.target.value);
-                    e.target.value = '';
-                  }
-                }}
-                className="px-2.5 py-1 rounded-lg bg-[#111114] border border-white/[0.12] text-xs text-white cursor-pointer"
-              >
-                <option value="" disabled>
-                  Move to pack...
-                </option>
-                {packs.map((p) => (
-                  <option key={p.short_name} value={p.short_name}>
-                    {p.title} ({p.stickers.length}/120)
-                  </option>
-                ))}
-              </select>
-            </div>
+            {/* Signature Acid-Lime Torn-Paper Sync CTA */}
             <button
               type="button"
-              onClick={() => handleRemoveStickers(selectedIds)}
-              className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-xs font-medium flex items-center gap-1 transition cursor-pointer"
+              disabled={packs.length === 0}
+              onClick={() => setShowApply(true)}
+              className="relative px-5 py-2.5 bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] font-extrabold text-[13px] torn-cta flex items-center gap-2 transition-transform hover:scale-[1.02] active:scale-[0.98] disabled:opacity-40 cursor-pointer shadow-[0_8px_28px_rgba(215,250,121,0.22)]"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              Remove
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedIds([])}
-              className="px-2 py-1 rounded-lg text-xs text-zinc-400 hover:text-white transition cursor-pointer"
-            >
-              Clear
+              <Send className="w-4 h-4 stroke-[2.5]" />
+              <span>Sync to Telegram</span>
+              {pendingChangeCount > 0 ? (
+                <span className="px-1.5 py-0.5 rounded-full bg-[#141512] text-[#D7FA79] text-[10px] font-mono-code tabular-nums">
+                  {pendingChangeCount}
+                </span>
+              ) : (
+                <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
+              )}
             </button>
           </div>
         </div>
-      )}
 
-      {/* Main Studio Body */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {packs.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center gap-4 text-center p-8">
-            <div className="w-14 h-14 rounded-2xl bg-white/[0.03] border border-white/[0.07] flex items-center justify-center">
-              <Layers className="w-6 h-6 text-violet-400" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-white">No Packs Open</h2>
-              <p className="text-xs text-zinc-400 mt-1 max-w-xs">
-                Select one or more Telegram sticker packs to organize, swap, dedupe, and auto-sort.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowPackSelector(true)}
-              className="px-5 py-2.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold transition cursor-pointer"
-            >
-              Choose Sticker Packs
-            </button>
-          </div>
-        ) : (
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            onDragStart={handleDragStart}
-            onDragOver={handleDragOver}
-            onDragEnd={handleDragEnd}
-          >
-            {/* Focused View Left Sidebar */}
-            {viewMode === 'focused' && (
-              <aside className="w-60 shrink-0 border-r border-white/[0.06] bg-[#0c0c0f] p-3 space-y-1 overflow-y-auto">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500 px-2.5 py-1.5">
-                  Loaded Packs
+        {/* SEARCH & FILTER BAR */}
+        {packs.length > 0 && (
+          <div className="px-6 pb-3 space-y-2 shrink-0">
+            <div className="flex items-center justify-between gap-2.5 flex-wrap">
+              <div className="flex items-center gap-2 flex-1 min-w-[260px]">
+                {/* Pill Search with Ctrl K */}
+                <div className="relative flex-1 max-w-md">
+                  <Search className="w-3.5 h-3.5 text-[#8A8C84] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search stickers, emoji, or text..."
+                    className="w-full pl-9 pr-14 py-2 rounded-xl bg-[#131317] border border-white/[0.09] text-xs text-white placeholder:text-[#7A7C74] focus:outline-none focus:border-[#D7FA79]/70 transition"
+                  />
+                  {searchQuery ? (
+                    <button
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8A8C84] hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <kbd className="absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.08] font-mono-code text-[10px] text-[#8A8C84]">
+                      Ctrl K
+                    </kbd>
+                  )}
                 </div>
-                {packs.map((p) => (
+
+                {/* Peel Filter Chips */}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(
+                    [
+                      ['all', 'All', null],
+                      ['transparent', 'Transparent', <Square key="tr" className="w-3 h-3 border-dashed" />],
+                      ['white', 'White BG', <span key="wh" className="w-2.5 h-2.5 rounded-[2px] bg-[#F2EEE4]" />],
+                      ['has_text', 'Has Text', <Type key="tx" className="w-3 h-3" />],
+                      ['no_text', 'No Text', <Ban key="nt" className="w-3 h-3" />],
+                    ] as [FilterMode, string, React.ReactNode][]
+                  ).map(([mode, label, icon]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setFilterMode(mode)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition cursor-pointer ${
+                        filterMode === mode
+                          ? 'bg-[#D7FA79] border-[#D7FA79] text-[#141512]'
+                          : 'bg-[#131317] border-white/[0.09] text-[#C4C6BC] hover:border-white/[0.2] hover:text-white'
+                      }`}
+                    >
+                      {icon}
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Right View & Size Controls */}
+              <div className="flex items-center gap-2 shrink-0">
+                {navSection !== 'board' && (
+                  <input
+                    type="range"
+                    min={84}
+                    max={148}
+                    value={tileSize}
+                    onChange={(e) => setTileSize(Number(e.target.value))}
+                    title="Sticker tile size"
+                    className="w-20 accent-[#D7FA79]"
+                  />
+                )}
+                <div className="flex items-center bg-[#131317] p-0.5 rounded-xl border border-white/[0.09]">
                   <button
-                    key={p.short_name}
                     type="button"
-                    onClick={() => setFocusedPackSlug(p.short_name)}
-                    className={`w-full text-left px-2.5 py-2 rounded-xl border transition flex items-center gap-2.5 cursor-pointer ${
-                      focusedPackSlug === p.short_name
-                        ? 'bg-white/[0.07] border-white/[0.1] text-white'
-                        : 'bg-transparent border-transparent text-zinc-400 hover:bg-white/[0.03] hover:text-zinc-200'
+                    onClick={() => setNavSection('library')}
+                    title="All Stickers Grid"
+                    className={`p-1.5 rounded-lg transition cursor-pointer ${
+                      navSection !== 'board'
+                        ? 'bg-[#D7FA79] text-[#141512]'
+                        : 'text-[#8A8C84] hover:text-white'
                     }`}
                   >
-                    <img
-                      src={`/api/packs/${p.short_name}/icon`}
-                      alt=""
-                      className="w-7 h-7 rounded-lg bg-white/[0.04] object-contain p-0.5 shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-medium truncate">{p.title}</div>
-                      <div className="text-[10px] tabular-nums text-zinc-500">
-                        {p.stickers.length}/{p.capacity}
-                      </div>
-                    </div>
+                    <LayoutGrid className="w-3.5 h-3.5" />
                   </button>
-                ))}
-              </aside>
-            )}
-
-            {/* Pack Boards */}
-            <main className="flex-1 overflow-x-auto overflow-y-hidden p-5 flex gap-5 min-w-0">
-              {visiblePacks.map((pack) => {
-                const filteredStickers = pack.stickers.filter((s) =>
-                  matchesFilter(s, pack.title)
-                );
-                return (
-                  <DroppablePackColumn
-                    key={pack.short_name}
-                    pack={pack}
-                    fullWidth={viewMode === 'focused'}
+                  <button
+                    type="button"
+                    onClick={() => setNavSection('board')}
+                    title="Sticker Board Columns"
+                    className={`p-1.5 rounded-lg transition cursor-pointer ${
+                      navSection === 'board'
+                        ? 'bg-[#D7FA79] text-[#141512]'
+                        : 'text-[#8A8C84] hover:text-white'
+                    }`}
                   >
-                    <SortableContext
-                      items={filteredStickers.map((s) => s.doc_id)}
-                      strategy={rectSortingStrategy}
-                    >
-                      <div className="flex flex-wrap gap-2 content-start">
-                        {filteredStickers.map((sticker) => {
-                          const realIndex = pack.stickers.findIndex(
-                            (x) => x.doc_id === sticker.doc_id
-                          );
-                          const cid = clusterMap[sticker.doc_id];
-                          return (
-                            <StickerTile
-                              key={sticker.doc_id}
-                              sticker={sticker}
-                              index={realIndex}
-                              analysis={analysisMap[sticker.doc_id]}
-                              isSelected={selectedIds.includes(sticker.doc_id)}
-                              isInspected={inspectedId === sticker.doc_id}
-                              isModified={modifiedSet.has(sticker.doc_id)}
-                              isDuplicate={duplicateDocSet.has(sticker.doc_id)}
-                              showTags={showTags}
-                              clusterColor={
-                                cid !== undefined
-                                  ? CLUSTER_COLORS[cid % CLUSTER_COLORS.length]
-                                  : undefined
-                              }
-                              tileSize={tileSize}
-                              onClick={(e) => {
-                                if (e.ctrlKey || e.metaKey || e.shiftKey) {
-                                  toggleSelect(sticker.doc_id);
-                                } else {
-                                  setInspectedId(sticker.doc_id);
-                                }
-                              }}
-                              onToggleSelect={() => toggleSelect(sticker.doc_id)}
-                            />
-                          );
-                        })}
-                        {filteredStickers.length === 0 && (
-                          <div className="w-full py-16 text-center text-xs text-zinc-500">
-                            {pack.stickers.length === 0
-                              ? 'Drop stickers here'
-                              : 'No stickers match this filter'}
-                          </div>
-                        )}
-                      </div>
-                    </SortableContext>
-                  </DroppablePackColumn>
-                );
-              })}
-            </main>
-
-            <DragOverlay>
-              {activeDragInfo ? (
-                <div className="w-24 h-24 rounded-2xl border border-violet-400 bg-[#141418]/95 shadow-2xl checkerboard-subtle p-2 flex items-center justify-center">
-                  <img
-                    src={activeDragInfo.sticker.preview_url}
-                    alt=""
-                    className="max-w-full max-h-full object-contain"
-                  />
+                    <Columns3 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-              ) : null}
-            </DragOverlay>
-          </DndContext>
+              </div>
+            </div>
+
+            {/* Secondary Selection Row (Library / Pack views) */}
+            {navSection !== 'board' && (
+              <div className="flex items-center justify-between text-[11px] text-[#8A8C84] pt-0.5">
+                <div className="flex items-center gap-3">
+                  <span>
+                    Showing <strong className="text-[#F4F4F0]">{flatVisibleItems.length}</strong>{' '}
+                    stickers
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <span>Select:</span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(allDocIds)}
+                    className="text-[#F4F4F0] hover:text-[#D7FA79] font-semibold cursor-pointer"
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(flatVisibleItems.map((x) => x.sticker.doc_id))}
+                    className="hover:text-[#D7FA79] cursor-pointer"
+                  >
+                    Visible
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className="hover:text-[#D7FA79] cursor-pointer"
+                  >
+                    None
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         )}
 
-        {/* Right Inspector Panel */}
-        {inspectedInfo && inspectedPack && (
-          <InspectorPanel
-            sticker={inspectedInfo.sticker}
-            pack={inspectedPack}
-            index={inspectedInfo.index}
-            allPacks={packs}
-            analysis={analysisMap[inspectedInfo.sticker.doc_id]}
-            allDocIds={allDocIds}
-            stickerLookup={stickerLookup}
-            onClose={() => setInspectedId(null)}
-            onUpdateMeta={handleUpdateMeta}
-            onMoveToPack={(docId, slug) => handleMoveToPack([docId], slug)}
-            onMoveToPosition={handleMoveToPosition}
-            onSwapWith={handleSwap}
-            onJumpTo={(docId) => {
-              setInspectedId(docId);
-              const info = stickerLookup.get(docId);
-              if (info && viewMode === 'focused') setFocusedPackSlug(info.packSlug);
-            }}
-            onRemove={(docId) => handleRemoveStickers([docId])}
-          />
-        )}
+        {/* MAIN CONTENT AREA + OPTIONAL INSPECTOR */}
+        <div className="flex-1 flex min-h-0 overflow-hidden relative">
+          {packs.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-4 text-center p-8">
+              <div className="w-16 h-16 rounded-2xl bg-[#D7FA79]/10 border border-[#D7FA79]/30 flex items-center justify-center">
+                <Layers className="w-7 h-7 text-[#D7FA79]" />
+              </div>
+              <div>
+                <h2 className="font-display font-extrabold text-xl text-white">
+                  Pick your sticker packs
+                </h2>
+                <p className="text-xs text-[#9C9E96] mt-1 max-w-xs">
+                  Load your Telegram packs to drag, swap, find duplicates, and auto-sort them with
+                  peel.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPackSelector(true)}
+                className="px-5 py-2.5 rounded-xl bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] text-xs font-extrabold cursor-pointer transition"
+              >
+                Choose Packs
+              </button>
+            </div>
+          ) : (
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragStart={handleDragStart}
+              onDragOver={handleDragOver}
+              onDragEnd={handleDragEnd}
+            >
+              {navSection === 'board' ? (
+                /* STICKER BOARD — Multi-pack Ripped-Paper Columns */
+                <main className="flex-1 overflow-x-auto overflow-y-hidden px-6 pb-20 pt-1 flex gap-4 min-w-0">
+                  {packs.map((pack, colIdx) => {
+                    const filteredStickers = pack.stickers.filter((s) =>
+                      matchesFilter(s, pack.title)
+                    );
+                    return (
+                      <BoardColumn
+                        key={pack.short_name}
+                        pack={pack}
+                        columnIndex={colIdx}
+                        isDraggingAny={activeDragId !== null}
+                        onFocusPack={() => {
+                          setFocusedPackSlug(pack.short_name);
+                          setNavSection('pack');
+                        }}
+                      >
+                        <SortableContext
+                          items={filteredStickers.map((s) => s.doc_id)}
+                          strategy={rectSortingStrategy}
+                        >
+                          <div className="grid grid-cols-2 gap-2">
+                            {filteredStickers.map((sticker) => {
+                              const realIndex = pack.stickers.findIndex(
+                                (x) => x.doc_id === sticker.doc_id
+                              );
+                              const cid = clusterMap[sticker.doc_id];
+                              return (
+                                <StickerTile
+                                  key={sticker.doc_id}
+                                  sticker={sticker}
+                                  index={realIndex}
+                                  analysis={analysisMap[sticker.doc_id]}
+                                  isSelected={selectedIds.includes(sticker.doc_id)}
+                                  isInspected={inspectedId === sticker.doc_id}
+                                  isModified={modifiedSet.has(sticker.doc_id)}
+                                  isDuplicate={duplicateDocSet.has(sticker.doc_id)}
+                                  clusterColor={
+                                    cid !== undefined
+                                      ? CLUSTER_COLORS[cid % CLUSTER_COLORS.length]
+                                      : undefined
+                                  }
+                                  compact
+                                  onClick={(e) => {
+                                    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                                      toggleSelect(sticker.doc_id);
+                                    } else {
+                                      setInspectedId(sticker.doc_id);
+                                    }
+                                  }}
+                                  onToggleSelect={() => toggleSelect(sticker.doc_id)}
+                                />
+                              );
+                            })}
+                          </div>
+                        </SortableContext>
+                      </BoardColumn>
+                    );
+                  })}
+                </main>
+              ) : (
+                /* ALL STICKERS / SINGLE PACK / EDITED — Responsive Grid */
+                <main className="flex-1 overflow-y-auto px-6 pb-24 pt-1 min-w-0">
+                  <SortableContext
+                    items={flatVisibleItems.map((x) => x.sticker.doc_id)}
+                    strategy={rectSortingStrategy}
+                  >
+                    <div className="flex flex-wrap gap-3 content-start">
+                      {flatVisibleItems.map(({ sticker, index }) => {
+                        const cid = clusterMap[sticker.doc_id];
+                        return (
+                          <StickerTile
+                            key={sticker.doc_id}
+                            sticker={sticker}
+                            index={index}
+                            analysis={analysisMap[sticker.doc_id]}
+                            isSelected={selectedIds.includes(sticker.doc_id)}
+                            isInspected={inspectedId === sticker.doc_id}
+                            isModified={modifiedSet.has(sticker.doc_id)}
+                            isDuplicate={duplicateDocSet.has(sticker.doc_id)}
+                            clusterColor={
+                              cid !== undefined
+                                ? CLUSTER_COLORS[cid % CLUSTER_COLORS.length]
+                                : undefined
+                            }
+                            tileSize={tileSize}
+                            onClick={(e) => {
+                              if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                                toggleSelect(sticker.doc_id);
+                              } else {
+                                setInspectedId(sticker.doc_id);
+                              }
+                            }}
+                            onToggleSelect={() => toggleSelect(sticker.doc_id)}
+                          />
+                        );
+                      })}
+                      {flatVisibleItems.length === 0 && (
+                        <div className="w-full py-20 text-center text-xs text-[#8A8C84]">
+                          No stickers match your current filter.
+                        </div>
+                      )}
+                    </div>
+                  </SortableContext>
+                </main>
+              )}
+
+              <DragOverlay>
+                {activeDragInfo ? (
+                  <div className="w-24 h-24 rounded-2xl ring-2 ring-[#D7FA79] bg-[#161812]/95 shadow-2xl p-2 flex items-center justify-center rotate-2">
+                    <img
+                      src={activeDragInfo.sticker.preview_url}
+                      alt=""
+                      className="max-w-full max-h-full object-contain"
+                    />
+                  </div>
+                ) : null}
+              </DragOverlay>
+            </DndContext>
+          )}
+
+          {/* RIGHT INSPECTOR PANEL */}
+          {inspectedInfo && inspectedPack && (
+            <InspectorPanel
+              sticker={inspectedInfo.sticker}
+              pack={inspectedPack}
+              index={inspectedInfo.index}
+              allPacks={packs}
+              analysis={analysisMap[inspectedInfo.sticker.doc_id]}
+              allDocIds={allDocIds}
+              stickerLookup={stickerLookup}
+              onClose={() => setInspectedId(null)}
+              onUpdateMeta={handleUpdateMeta}
+              onMoveToPack={(docId, slug) => handleMoveToPack([docId], slug)}
+              onMoveToPosition={handleMoveToPosition}
+              onSwapWith={handleSwap}
+              onJumpTo={(docId) => {
+                setInspectedId(docId);
+                const info = stickerLookup.get(docId);
+                if (info && navSection === 'pack') setFocusedPackSlug(info.packSlug);
+              }}
+              onRemove={(docId) => handleRemoveStickers([docId])}
+            />
+          )}
+
+          {/* FLOATING BOTTOM SELECTION DOCK (Exact Peel mockup!) */}
+          {selectedIds.length > 0 && (
+            <div className="absolute bottom-4 left-6 right-6 z-30 pointer-events-none flex justify-center">
+              <div className="pointer-events-auto w-full max-w-4xl px-4 py-2.5 rounded-2xl bg-[#131317]/95 backdrop-blur-xl border border-white/[0.12] shadow-[0_18px_50px_rgba(0,0,0,0.75)] flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-5 h-5 rounded-md bg-[#D7FA79] text-[#141512] flex items-center justify-center">
+                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  </span>
+                  <span className="text-xs font-semibold text-white tabular-nums">
+                    {selectedIds.length} sticker{selectedIds.length === 1 ? '' : 's'} selected
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  {selectedIds.length === 2 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSwap(selectedIds[0], selectedIds[1]);
+                        setSelectedIds([]);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                      Swap
+                    </button>
+                  )}
+
+                  <div className="relative flex items-center">
+                    <FolderInput className="w-3.5 h-3.5 text-[#D7FA79] absolute left-2.5 pointer-events-none" />
+                    <select
+                      defaultValue=""
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          handleMoveToPack(selectedIds, e.target.value);
+                          e.target.value = '';
+                        }
+                      }}
+                      className="pl-8 pr-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.1] text-xs font-medium text-white cursor-pointer"
+                    >
+                      <option value="" disabled className="bg-[#131317]">
+                        Move to Pack...
+                      </option>
+                      {packs.map((p) => (
+                        <option key={p.short_name} value={p.short_name} className="bg-[#131317]">
+                          {p.title} ({p.stickers.length}/120)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {selectedIds.length === 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setInspectedId(selectedIds[0])}
+                      className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.1] text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Smile className="w-3.5 h-3.5 text-[#C4C6BC]" />
+                      Edit Emoji
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveStickers(selectedIds)}
+                    className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-xs font-semibold text-rose-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className="p-1.5 rounded-lg text-[#8A8C84] hover:text-white cursor-pointer"
+                    title="Clear selection"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Modals */}
@@ -1100,7 +1323,7 @@ export function App() {
           onJumpTo={(docId) => {
             setInspectedId(docId);
             const info = stickerLookup.get(docId);
-            if (info && viewMode === 'focused') setFocusedPackSlug(info.packSlug);
+            if (info && navSection === 'pack') setFocusedPackSlug(info.packSlug);
           }}
           onGroupsUpdated={setDupGroups}
         />
@@ -1127,15 +1350,15 @@ export function App() {
               setRemovedDocIds([]);
               setHistoryPast([]);
               setHistoryFuture([]);
-              showToast('Synced fresh live state from Telegram');
+              showToast('Synced with Telegram!');
             });
           }}
         />
       )}
 
-      {/* Subtle Floating Toast */}
+      {/* Peel Toast */}
       {toast && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#18181c] border border-white/[0.1] text-xs text-zinc-100 shadow-[0_12px_40px_rgba(0,0,0,0.5)]">
+        <div className="fixed bottom-5 right-6 z-50 px-4 py-2 rounded-xl bg-[#D7FA79] text-[#141512] text-xs font-extrabold shadow-[0_12px_36px_rgba(215,250,121,0.28)]">
           {toast}
         </div>
       )}
