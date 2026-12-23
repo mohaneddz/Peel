@@ -80,6 +80,11 @@ export const api = {
         body: JSON.stringify({ doc_ids }),
       }
     ),
+  captionSearchBatch: (items: Array<{ doc_id: string; data_url: string }>) =>
+    request<{ captions: Record<string, string> }>('/api/search/caption-batch', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
   checkShortName: (short_name: string) =>
     request<{ short_name: string; available: boolean }>(
       `/api/packs/check-short-name?short_name=${encodeURIComponent(short_name)}`

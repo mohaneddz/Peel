@@ -314,5 +314,111 @@ class GroqService:
 
         raise RuntimeError("Groq request failed after retries.")
 
+    async def caption_sticker_grid(self, items: list[tuple[str, str]]) -> dict[str, str]:
+        """Stitch up to 8 (doc_id, data_url) stickers into one numbered grid and caption them with Groq Vision."""
+        self._ensure_loaded()
+        if not self._api_key:
+            raise ValueError("Groq API key not configured. Add a free-tier Groq key in Auto-Organize settings.")
+        if not self._selected_vision_model:
+            await self.discover_models()
+        model = self._selected_vision_model
+        if not model:
+            raise ValueError("No Groq vision model available for your API key.")
+
+        batch = items[:8]
+        if not batch:
+            return {}
+
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+
+        cols = min(4, len(batch))
+        rows = (len(batch) + cols - 1) // cols
+        cell = 144
+        pad = 8
+        label_h = 20
+        canvas = Image.new("RGB", (cols * cell + (cols + 1) * pad, rows * (cell + label_h) + (rows + 1) * pad), (18, 20, 24))
+        draw = ImageDraw.Draw(canvas)
+
+        for idx, (_, data_url) in enumerate(batch, start=1):
+            r = (idx - 1) // cols
+            c = (idx - 1) % cols
+            x = pad + c * (cell + pad)
+            y = pad + r * (cell + label_h + pad)
+            draw.rectangle([x, y, x + cell, y + cell], fill=(32, 35, 42))
+            try:
+                b64_part = data_url.split(",", 1)[1] if "," in data_url else data_url
+                raw = base64.b64decode(b64_part)
+                with Image.open(BytesIO(raw)) as im:
+                    rgba = im.convert("RGBA")
+                    rgba.thumbnail((cell - 6, cell - 6), Image.Resampling.LANCZOS)
+                    bg = Image.new("RGBA", rgba.size, (32, 35, 42, 255))
+                    comp = Image.alpha_composite(bg, rgba).convert("RGB")
+                    ox = x + (cell - comp.width) // 2
+                    oy = y + (cell - comp.height) // 2
+                    canvas.paste(comp, (ox, oy))
+            except Exception:
+                pass
+            draw.text((x + 4, y + cell + 3), f"#{idx}", fill=(215, 250, 121))
+
+        out_buf = BytesIO()
+        canvas.save(out_buf, format="JPEG", quality=82)
+        grid_b64 = base64.b64encode(out_buf.getvalue()).decode("ascii")
+
+        system_prompt = (
+            "You describe Telegram meme stickers for semantic search. "
+            "For each numbered tile (#1 to #N) in the grid image, write a concise 4 to 8 word visual description "
+            "mentioning: color, animal/person/character, object, expression/vibe, and any short visible text. "
+            "Example: 'fluffy grey cat staring blankly', 'angry orange cat holding power drill', 'anime boy pointing'. "
+            "Return ONLY valid JSON: {\"captions\": {\"1\": \"...\", \"2\": \"...\"}}."
+        )
+
+        body = {
+            "model": model,
+            "temperature": 0.15,
+            "max_tokens": 500,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": f"Describe tiles 1 through {len(batch)} in JSON."},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{grid_b64}"}},
+                    ],
+                },
+            ],
+        }
+
+        async with self._lock:
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                resp = await client.post(
+                    f"{GROQ_API_BASE}/chat/completions",
+                    headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
+                    json=body,
+                )
+        if resp.status_code == 429:
+            retry_after = float(resp.headers.get("retry-after", "15") or 15)
+            raise GroqRateLimitError(f"Groq rate limit reached. Wait ~{int(retry_after)}s.", retry_after=retry_after)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Groq vision error ({resp.status_code}): {resp.text[:200]}")
+
+        data = resp.json()
+        usage = data.get("usage") or {}
+        self.requests_used += 1
+        self.prompt_tokens_used += int(usage.get("prompt_tokens", 0))
+        self.completion_tokens_used += int(usage.get("completion_tokens", 0))
+
+        raw_text = (data.get("choices") or [{}])[0].get("message", {}).get("content", "{}")
+        parsed = json.loads(raw_text)
+        cap_map = parsed.get("captions") if isinstance(parsed, dict) else {}
+        result: dict[str, str] = {}
+        if isinstance(cap_map, dict):
+            for idx, (doc_id, _) in enumerate(batch, start=1):
+                val = cap_map.get(str(idx)) or cap_map.get(f"#{idx}")
+                if isinstance(val, str) and val.strip():
+                    result[doc_id] = val.strip()
+        return result
+
 
 groq_service = GroqService()

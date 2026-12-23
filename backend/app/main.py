@@ -455,6 +455,20 @@ async def groq_configure(payload: dict):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.post("/api/search/caption-batch")
+async def caption_search_batch(payload: dict):
+    raw_items = payload.get("items") or []
+    pairs: list[tuple[str, str]] = []
+    for it in raw_items:
+        if isinstance(it, dict) and it.get("doc_id") and it.get("data_url"):
+            pairs.append((str(it["doc_id"]), str(it["data_url"])))
+    try:
+        captions = await groq_service.caption_sticker_grid(pairs)
+        return {"captions": captions}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/groq/test")
 async def groq_test():
     try:

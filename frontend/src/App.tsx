@@ -43,6 +43,7 @@ import {
   Settings2,
   SlidersHorizontal,
   Smile,
+  Sparkles,
   Square,
   Star,
   Trash2,
@@ -52,6 +53,12 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api';
+import {
+  ensurePixelColors,
+  loadAiCaptions,
+  saveAiCaptions,
+  scoreStickerSemantic,
+} from './semanticSearch';
 import { ApplyModal } from './components/ApplyModal';
 import { AuthScreen } from './components/AuthScreen';
 import { AutoOrganizePage } from './components/AutoOrganizePage';
@@ -184,6 +191,10 @@ export function App() {
   const [focusedPackSlug, setFocusedPackSlug] = useState<string | null>(null);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [aiCaptions, setAiCaptions] = useState<Record<string, string>>(() => loadAiCaptions());
+  const [visionIndexing, setVisionIndexing] = useState<{ done: number; total: number } | null>(null);
+  const [colorTick, setColorTick] = useState(0);
+  const colorTickTimerRef = useRef<number | null>(null);
   const [filterMode, setFilterMode] = useState<FilterMode>(initialPrefs.filterMode || 'all');
   const [tileSize, setTileSize] = useState<number>(initialPrefs.tileSize || 112);
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>(initialPrefs.columnWidths || {});
@@ -650,6 +661,64 @@ export function App() {
     return moves + copies + reorders + emojiEdits + removedDocIds.length;
   }, [packs, livePacks, liveLookup, removedDocIds.length]);
 
+  // Lazily extract real pixel colors from loaded sticker thumbnails for instant color+semantic search ("grey cat", "orange kitten", etc.)
+  useEffect(() => {
+    const bump = () => {
+      if (colorTickTimerRef.current !== null) return;
+      colorTickTimerRef.current = window.setTimeout(() => {
+        colorTickTimerRef.current = null;
+        setColorTick((t) => t + 1);
+      }, 250);
+    };
+    for (const p of packs) {
+      for (const s of p.stickers) {
+        if (s.preview_url) {
+          ensurePixelColors(s.doc_id, s.preview_url, bump);
+        }
+      }
+    }
+  }, [packs]);
+
+  const handleRunVisionIndex = async () => {
+    if (visionIndexing) return;
+    const targetPacks =
+      navSection === 'pack' && focusedPackSlug
+        ? packs.filter((p) => p.short_name === focusedPackSlug)
+        : visibleLoadedPacks;
+    const candidates = targetPacks
+      .flatMap((p) => p.stickers)
+      .filter((s) => s.preview_url && s.preview_url.startsWith('data:') && !aiCaptions[s.doc_id]);
+
+    if (candidates.length === 0) {
+      showToast('All visible stickers are already Vision-indexed!');
+      return;
+    }
+
+    setVisionIndexing({ done: 0, total: candidates.length });
+    const nextMap = { ...aiCaptions };
+    let added = 0;
+    try {
+      for (let i = 0; i < candidates.length; i += 8) {
+        const chunk = candidates.slice(i, i + 8);
+        const res = await api.captionSearchBatch(
+          chunk.map((s) => ({ doc_id: s.doc_id, data_url: s.preview_url }))
+        );
+        if (res?.captions) {
+          Object.assign(nextMap, res.captions);
+          added += Object.keys(res.captions).length;
+          setAiCaptions({ ...nextMap });
+          saveAiCaptions(nextMap);
+        }
+        setVisionIndexing({ done: Math.min(i + chunk.length, candidates.length), total: candidates.length });
+      }
+      showToast(`AI Vision indexed ${added} stickers for semantic search!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Vision indexing paused (configure free Groq key in Auto-Organize)');
+    } finally {
+      setVisionIndexing(null);
+    }
+  };
+
   const matchesFilter = useCallback(
     (s: StickerItem, packTitle: string): boolean => {
       const key = s.instance_id || s.doc_id;
@@ -669,17 +738,12 @@ export function App() {
       if (filterMode === 'duplicates' && !duplicateDocSet.has(s.doc_id)) return false;
       if (filterMode === 'modified' && !modifiedSet.has(key)) return false;
 
-      const q = searchQuery.trim().toLowerCase();
+      const q = searchQuery.trim();
       if (!q) return true;
-      return (
-        s.emojis.some((e) => e.includes(q)) ||
-        s.keywords.some((k) => k.toLowerCase().includes(q)) ||
-        packTitle.toLowerCase().includes(q) ||
-        (a?.detected_text?.toLowerCase().includes(q) ?? false) ||
-        s.doc_id.includes(q)
-      );
+      return scoreStickerSemantic(s, packTitle, a, aiCaptions[s.doc_id], q) > 0;
     },
-    [analysisMap, navSection, favSet, activeCollectionId, studioState.collections, filterMode, duplicateDocSet, modifiedSet, searchQuery]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [analysisMap, aiCaptions, colorTick, navSection, favSet, activeCollectionId, studioState.collections, filterMode, duplicateDocSet, modifiedSet, searchQuery]
   );
 
   const flatVisibleItems = useMemo(() => {
@@ -687,16 +751,23 @@ export function App() {
       navSection === 'pack' && focusedPackSlug
         ? packs.filter((p) => p.short_name === focusedPackSlug)
         : visibleLoadedPacks;
-    const out: { sticker: StickerItem; packTitle: string; index: number }[] = [];
+    const out: { sticker: StickerItem; packTitle: string; index: number; score: number }[] = [];
+    const q = searchQuery.trim();
     for (const p of sourcePacks) {
       p.stickers.forEach((s, idx) => {
         if (matchesFilter(s, p.title)) {
-          out.push({ sticker: s, packTitle: p.title, index: idx });
+          const score = q
+            ? scoreStickerSemantic(s, p.title, analysisMap[s.doc_id], aiCaptions[s.doc_id], q)
+            : 0;
+          out.push({ sticker: s, packTitle: p.title, index: idx, score });
         }
       });
     }
+    if (q) {
+      out.sort((a, b) => b.score - a.score);
+    }
     return out;
-  }, [packs, visibleLoadedPacks, navSection, focusedPackSlug, matchesFilter]);
+  }, [packs, visibleLoadedPacks, navSection, focusedPackSlug, matchesFilter, searchQuery, analysisMap, aiCaptions]);
 
   // Operations
   const handleMoveToPack = useCallback(
@@ -1835,7 +1906,7 @@ export function App() {
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search stickers, emoji, or text..."
+                    placeholder='Search "grey cat", emoji, OCR text...'
                     className="w-full pl-9 pr-16 py-2 rounded-xl bg-[#131317] border border-white/[0.09] text-xs text-white placeholder:text-[#7A7C74] focus:outline-none focus:border-[#D7FA79]/70 transition"
                   />
                   {searchQuery ? (
@@ -1851,6 +1922,28 @@ export function App() {
                     </kbd>
                   )}
                 </div>
+
+                {/* AI Vision Semantic Index Button */}
+                <button
+                  type="button"
+                  onClick={handleRunVisionIndex}
+                  disabled={Boolean(visionIndexing)}
+                  title="Generate AI visual descriptions for visible stickers so you can search by exact scene/object/color"
+                  className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+                    visionIndexing
+                      ? 'bg-[#D7FA79]/15 border-[#D7FA79]/60 text-[#D7FA79]'
+                      : 'bg-[#131317] border-white/[0.09] text-[#C4C6BC] hover:text-white hover:border-[#D7FA79]/50'
+                  }`}
+                >
+                  <Sparkles className={`w-3.5 h-3.5 text-[#D7FA79] ${visionIndexing ? 'animate-spin' : ''}`} />
+                  <span>
+                    {visionIndexing
+                      ? `Vision ${visionIndexing.done}/${visionIndexing.total}`
+                      : Object.keys(aiCaptions).length > 0
+                        ? `Vision (${Object.keys(aiCaptions).length})`
+                        : 'AI Vision'}
+                  </span>
+                </button>
 
                 {/* Filter Dropdown */}
                 <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
