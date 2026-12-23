@@ -479,7 +479,10 @@ class TelegramManager:
         slug = parse_pack_slug(short_name)
         async with self.lock:
             client = await self._require_client_unlocked()
-            return bool(await client(functions.stickers.CheckShortNameRequest(short_name=slug)))
+            try:
+                return bool(await client(functions.stickers.CheckShortNameRequest(short_name=slug)))
+            except (errors.ShortNameOccupiedError, errors.ShortNameInvalidError):
+                return False
 
     async def suggest_short_name(self, title: str) -> str:
         async with self.lock:
