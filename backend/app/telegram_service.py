@@ -22,10 +22,11 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = BACKEND_DIR / ".cache"
 MEDIA_CACHE_DIR = CACHE_DIR / "media"
 THUMB_CACHE_DIR = CACHE_DIR / "thumbs"
+PACK_ICON_CACHE_DIR = CACHE_DIR / "pack_icons"
 RUNTIME_SESSIONS_DIR = BACKEND_DIR / ".runtime_sessions"
 BACKUPS_DIR = BACKEND_DIR / ".backups"
 
-for _d in (CACHE_DIR, MEDIA_CACHE_DIR, THUMB_CACHE_DIR, RUNTIME_SESSIONS_DIR, BACKUPS_DIR):
+for _d in (CACHE_DIR, MEDIA_CACHE_DIR, THUMB_CACHE_DIR, PACK_ICON_CACHE_DIR, RUNTIME_SESSIONS_DIR, BACKUPS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 
@@ -63,6 +64,7 @@ class TelegramManager:
         self.pending_phone_code_hash: str | None = None
         self.needs_password: bool = False
         self._live_sets_cache: dict[str, types.messages.StickerSet] = {}
+        self._pack_cover_docs: dict[str, types.Document] = {}
 
     async def disconnect(self) -> None:
         async with self.lock:
@@ -80,6 +82,7 @@ class TelegramManager:
         self.pending_phone_code_hash = None
         self.needs_password = False
         self._live_sets_cache.clear()
+        self._pack_cover_docs.clear()
 
     async def _get_user_info_unlocked(self) -> AuthUserInfo | None:
         if self.client is None:
@@ -255,11 +258,14 @@ class TelegramManager:
                     break
                 for covered in res.sets:
                     s = covered.set
-                    thumb_id: str | None = None
+                    cover_doc: types.Document | None = None
                     if hasattr(covered, "cover") and covered.cover is not None:
-                        thumb_id = str(covered.cover.id)
+                        cover_doc = covered.cover
                     elif hasattr(covered, "covers") and covered.covers:
-                        thumb_id = str(covered.covers[0].id)
+                        cover_doc = covered.covers[0]
+                    thumb_id = str(cover_doc.id) if cover_doc is not None else None
+                    if cover_doc is not None:
+                        self._pack_cover_docs[s.short_name] = cover_doc
                     packs.append(
                         PackSummary(
                             short_name=s.short_name,
@@ -270,6 +276,7 @@ class TelegramManager:
                             official=bool(getattr(s, "official", False)),
                             is_emojis=bool(getattr(s, "emojis", False)),
                             thumb_doc_id=thumb_id,
+                            icon_url=f"/api/packs/{s.short_name}/icon",
                         )
                     )
                 if len(res.sets) < 100:
@@ -401,6 +408,58 @@ class TelegramManager:
             if raw.is_file():
                 return raw
         return None
+
+    async def get_pack_icon_path(self, short_name: str) -> Path | None:
+        icon_path = PACK_ICON_CACHE_DIR / f"{short_name}.png"
+        if icon_path.is_file():
+            return icon_path
+
+        async with self.lock:
+            if icon_path.is_file():
+                return icon_path
+            client = await self._require_client_unlocked()
+            cover_doc = self._pack_cover_docs.get(short_name)
+            if cover_doc is None:
+                # Fallback: fetch the first document from the sticker set
+                try:
+                    ss = await client(
+                        functions.messages.GetStickerSetRequest(
+                            types.InputStickerSetShortName(short_name),
+                            0,
+                        )
+                    )
+                    if ss.documents:
+                        cover_doc = ss.documents[0]
+                        self._pack_cover_docs[short_name] = cover_doc
+                except Exception:
+                    return None
+            if cover_doc is None:
+                return None
+
+            # Reuse already-cached sticker thumbnail if available
+            existing_thumb = THUMB_CACHE_DIR / f"{cover_doc.id}.png"
+            if existing_thumb.is_file():
+                icon_path.write_bytes(existing_thumb.read_bytes())
+                return icon_path
+
+            try:
+                ext = _doc_ext(cover_doc.mime_type)
+                data: bytes | None = None
+                if ext in ("webp", "png"):
+                    data = await client.download_media(cover_doc, file=bytes)
+                else:
+                    thumbs = getattr(cover_doc, "thumbs", None) or []
+                    if thumbs:
+                        data = await client.download_media(cover_doc, thumb=-1, file=bytes)
+                if data:
+                    with Image.open(io.BytesIO(data)) as img:
+                        rgba = img.convert("RGBA")
+                        rgba.thumbnail((160, 160), Image.Resampling.LANCZOS)
+                        rgba.save(icon_path, format="PNG")
+                    return icon_path
+            except Exception:
+                return None
+            return None
 
 
 telegram_manager = TelegramManager()

@@ -52,6 +52,7 @@ class PackSummary(BaseModel):
     official: bool = False
     is_emojis: bool = False
     thumb_doc_id: str | None = None
+    icon_url: str | None = None
 
 
 class StickerItem(BaseModel):

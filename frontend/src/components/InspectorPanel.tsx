@@ -114,17 +114,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   };
 
   return (
-    <aside className="w-80 shrink-0 border-l border-zinc-800 bg-zinc-900/95 flex flex-col h-full overflow-hidden">
-      <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
+    <aside className="w-80 shrink-0 border-l border-white/[0.06] bg-[#0e0e11] flex flex-col h-full overflow-hidden">
+      <div className="px-5 py-3.5 border-b border-white/[0.05] flex items-center justify-between">
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-white truncate">
-            Sticker #{index + 1}
+          <div className="text-xs font-semibold text-white truncate tabular-nums">
+            Slot #{index + 1}
           </div>
-          <div className="text-[11px] text-zinc-400 truncate">{pack.title}</div>
+          <div className="text-[11px] text-zinc-500 truncate">{pack.title}</div>
         </div>
         <button
           onClick={onClose}
-          className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+          className="p-1.5 rounded-full text-zinc-500 hover:text-white hover:bg-white/[0.06] transition cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>

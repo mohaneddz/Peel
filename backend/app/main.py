@@ -125,6 +125,18 @@ async def load_packs(req: LoadPacksRequest):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.get("/api/packs/{short_name}/icon")
+async def get_pack_icon(short_name: str):
+    path = await telegram_manager.get_pack_icon_path(short_name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Pack icon unavailable")
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @app.get("/api/media/{doc_id}")
 async def get_media(doc_id: str):
     path = telegram_manager.get_cached_thumb_path(doc_id)

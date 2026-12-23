@@ -24,6 +24,7 @@ export interface PackSummary {
   official: boolean;
   is_emojis: boolean;
   thumb_doc_id?: string | null;
+  icon_url?: string | null;
 }
 
 export interface StickerItem {
