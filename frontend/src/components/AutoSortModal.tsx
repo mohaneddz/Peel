@@ -138,7 +138,7 @@ export const AutoSortModal: React.FC<AutoSortModalProps> = ({
             <div>
               <h2 className="text-base font-semibold text-white">Smart Auto-Sort &amp; Organize</h2>
               <p className="text-xs text-zinc-400">
-                Changes are applied to your local draft first — undo anytime before applying to
+                Changes are applied to your local draft first. Undo anytime before applying to
                 Telegram
               </p>
             </div>

@@ -16,6 +16,7 @@ interface StickerTileProps {
   clusterColor?: string;
   tileSize?: number;
   compact?: boolean;
+  ultraCompact?: boolean;
   onClick: (e: React.MouseEvent) => void;
   onDoubleClick?: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
@@ -41,6 +42,7 @@ export const StickerTile: React.FC<StickerTileProps> = React.memo(({
   clusterColor,
   tileSize,
   compact = false,
+  ultraCompact = false,
   onClick,
   onDoubleClick,
   onContextMenu,
@@ -161,24 +163,30 @@ export const StickerTile: React.FC<StickerTileProps> = React.memo(({
       </div>
 
       {/* Peel footer strip */}
-      <div className="h-6 px-2 bg-[#0E0E11] border-t border-white/[0.04] flex items-center justify-between gap-1">
-        <span className="font-mono-code text-[10px] text-[#9C9E96] tabular-nums">
+      <div
+        className={`${
+          ultraCompact ? 'h-5 px-1' : 'h-6 px-2'
+        } bg-[#0E0E11] border-t border-white/[0.04] flex items-center justify-between gap-1`}
+      >
+        <span className="font-mono-code text-[9px] text-[#9C9E96] tabular-nums">
           #{index + 1}
         </span>
-        <div className="flex items-center gap-1 min-w-0">
-          {sticker.emojis.length > 0 && (
-            <span className="text-[11px] leading-none truncate max-w-[28px]">
-              {sticker.emojis[0]}
-            </span>
-          )}
-          {bgInfo && (
-            <span
-              className={`px-1.5 py-[1px] rounded text-[9px] font-extrabold tracking-tight leading-tight ${bgInfo.cls}`}
-            >
-              {bgInfo.label}
-            </span>
-          )}
-        </div>
+        {!ultraCompact && (
+          <div className="flex items-center gap-1 min-w-0">
+            {sticker.emojis.length > 0 && (
+              <span className="text-[11px] leading-none truncate max-w-[28px]">
+                {sticker.emojis[0]}
+              </span>
+            )}
+            {bgInfo && (
+              <span
+                className={`px-1.5 py-[1px] rounded text-[9px] font-extrabold tracking-tight leading-tight ${bgInfo.cls}`}
+              >
+                {bgInfo.label}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

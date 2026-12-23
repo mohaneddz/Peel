@@ -364,7 +364,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
 
                   {plan.total_operations === 0 && (
                     <div className="p-6 rounded-2xl bg-[#0B0B0D] border border-white/[0.07] text-center text-xs text-[#8A8C84]">
-                      Your draft matches live Telegram packs — nothing to sync!
+                      Your draft matches live Telegram packs. Nothing to sync!
                     </div>
                   )}
                 </>

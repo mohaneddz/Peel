@@ -148,6 +148,7 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(Boolean(initialPrefs.sidebarCollapsed));
   const [hiddenPackSlugs, setHiddenPackSlugs] = useState<string[]>(initialPrefs.hiddenPackSlugs || []);
   const [boardColWidth, setBoardColWidth] = useState<number>(initialPrefs.boardColWidth || 256);
+  const [boardInnerCols, setBoardInnerCols] = useState<number>(initialPrefs.boardInnerCols || 2);
   const [focusedPackSlug, setFocusedPackSlug] = useState<string | null>(null);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -190,6 +191,7 @@ export function App() {
           sidebarCollapsed,
           hiddenPackSlugs,
           boardColWidth,
+          boardInnerCols,
           filterMode,
           tileSize,
           columnWidths,
@@ -199,7 +201,7 @@ export function App() {
     } catch {
       // ignore
     }
-  }, [navSection, sidebarCollapsed, hiddenPackSlugs, boardColWidth, filterMode, tileSize, columnWidths, collapsedCols]);
+  }, [navSection, sidebarCollapsed, hiddenPackSlugs, boardColWidth, boardInnerCols, filterMode, tileSize, columnWidths, collapsedCols]);
 
   useEffect(() => {
     if (!packCtxMenu) return;
@@ -767,11 +769,11 @@ export function App() {
       showToast(`Placed right next to #${newAnchorIdx + 1} (#${newAnchorIdx + 1} & #${newAnchorIdx + 2})!`);
     } else {
       if (!moveLoc.p.is_owned) {
-        showToast('Source pack is read-only — use Copy instead');
+        showToast('Source pack is read-only. Use Copy instead.');
         return;
       }
       if (anchorLoc.p.stickers.length >= 120) {
-        showToast(`${anchorLoc.p.title} is at 120/120 — use Smart Swap instead!`);
+        showToast(`${anchorLoc.p.title} is at 120/120. Use Smart Swap instead!`);
         return;
       }
       const [moved] = moveLoc.p.stickers.splice(moveLoc.i, 1);
@@ -976,7 +978,7 @@ export function App() {
         : navSection === 'pack' && activeFocusedPack
           ? `${activeFocusedPack.stickers.length} / ${activeFocusedPack.capacity} stickers · @${activeFocusedPack.short_name}`
           : navSection === 'favourites'
-            ? `${studioState.favourites.length} favourited stickers (local only — never alters Telegram packs)`
+            ? `${studioState.favourites.length} favourited stickers (local only, never alters Telegram packs)`
             : navSection === 'collection' && activeCol
               ? `${activeCol.doc_ids.length} stickers in virtual collection (local only)`
               : `${allDocIds.length} stickers across ${visibleLoadedPacks.length} visible ${visibleLoadedPacks.length === 1 ? 'pack' : 'packs'}${hiddenPackSlugs.length ? ` (${hiddenPackSlugs.length} hidden)` : ''}`;
@@ -1283,7 +1285,7 @@ export function App() {
                         e.preventDefault();
                         setPackCtxMenu({ x: e.clientX, y: e.clientY, slug: p.short_name });
                       }}
-                      title={`${p.title} (${p.stickers.length}/${p.capacity})${isHidden ? ' · Hidden' : ''} — Right-click to hide/manage`}
+                      title={`${p.title} (${p.stickers.length}/${p.capacity})${isHidden ? ' · Hidden' : ''} · Right-click to hide/manage`}
                       className={`w-full p-1.5 rounded-xl border flex items-center justify-center transition cursor-pointer ${
                         isHidden ? 'opacity-35 grayscale' : ''
                       } ${
@@ -1640,43 +1642,64 @@ export function App() {
 
               <div className="flex items-center gap-2 shrink-0">
                 {navSection === 'board' ? (
-                  <div className="flex items-center gap-1.5 bg-[#131317] px-2.5 py-1 rounded-xl border border-white/[0.09]">
-                    <span className="text-[10px] text-[#8A8C84] font-semibold">Board</span>
-                    {(
-                      [
-                        ['S', 184],
-                        ['M', 248],
-                        ['L', 316],
-                      ] as const
-                    ).map(([lbl, w]) => (
-                      <button
-                        key={lbl}
-                        type="button"
-                        onClick={() => {
-                          setBoardColWidth(w);
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1 bg-[#131317] px-2 py-1 rounded-xl border border-white/[0.09]">
+                      <span className="text-[10px] text-[#8A8C84] font-semibold mr-0.5">Cols</span>
+                      {[2, 3, 4, 5].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setBoardInnerCols(n)}
+                          title={`${n} sticker columns inside each pack`}
+                          className={`w-5 h-5 rounded text-[10px] font-bold cursor-pointer ${
+                            boardInnerCols === n
+                              ? 'bg-[#D7FA79] text-[#141512]'
+                              : 'text-[#9C9E96] hover:text-white'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 bg-[#131317] px-2.5 py-1 rounded-xl border border-white/[0.09]">
+                      <span className="text-[10px] text-[#8A8C84] font-semibold">Width</span>
+                      {(
+                        [
+                          ['S', 184],
+                          ['M', 260],
+                          ['L', 360],
+                        ] as const
+                      ).map(([lbl, w]) => (
+                        <button
+                          key={lbl}
+                          type="button"
+                          onClick={() => {
+                            setBoardColWidth(w);
+                            setColumnWidths({});
+                          }}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                            Math.abs(boardColWidth - w) < 25
+                              ? 'bg-[#D7FA79] text-[#141512]'
+                              : 'text-[#9C9E96] hover:text-white'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                      <input
+                        type="range"
+                        min={168}
+                        max={480}
+                        value={boardColWidth}
+                        onChange={(e) => {
+                          setBoardColWidth(Number(e.target.value));
                           setColumnWidths({});
                         }}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                          Math.abs(boardColWidth - w) < 20
-                            ? 'bg-[#D7FA79] text-[#141512]'
-                            : 'text-[#9C9E96] hover:text-white'
-                        }`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                    <input
-                      type="range"
-                      min={168}
-                      max={360}
-                      value={boardColWidth}
-                      onChange={(e) => {
-                        setBoardColWidth(Number(e.target.value));
-                        setColumnWidths({});
-                      }}
-                      title="Board column width (smaller shows more packs!)"
-                      className="w-16"
-                    />
+                        title="Pack column width"
+                        className="w-16"
+                      />
+                    </div>
                   </div>
                 ) : (
                   <input
@@ -1821,7 +1844,6 @@ export function App() {
                       matchesFilter(s, pack.title)
                     );
                     const colWidth = columnWidths[pack.short_name] || boardColWidth;
-                    const gridCols = colWidth >= 340 ? 'grid-cols-3' : 'grid-cols-2';
                     return (
                       <BoardColumn
                         key={pack.short_name}
@@ -1849,7 +1871,12 @@ export function App() {
                           items={filteredStickers.map((s) => s.instance_id || s.doc_id)}
                           strategy={rectSortingStrategy}
                         >
-                          <div className={`grid ${gridCols} gap-1.5`}>
+                          <div
+                            className="grid gap-1.5"
+                            style={{
+                              gridTemplateColumns: `repeat(${boardInnerCols}, minmax(0, 1fr))`,
+                            }}
+                          >
                             {filteredStickers.map((sticker) => {
                               const key = sticker.instance_id || sticker.doc_id;
                               const realIndex = pack.stickers.findIndex(
@@ -1873,6 +1900,7 @@ export function App() {
                                       : undefined
                                   }
                                   compact
+                                  ultraCompact={boardInnerCols >= 4 || colWidth / boardInnerCols < 78}
                                   onClick={(e) => {
                                     if (e.ctrlKey || e.metaKey || e.shiftKey) {
                                       handleSelectClick(key, e);

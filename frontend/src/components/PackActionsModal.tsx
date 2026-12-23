@@ -283,7 +283,7 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
                       <ImageIcon className="w-3.5 h-3.5 text-[#D7FA79]" /> Pack Cover Image
                     </div>
                     <p className="text-[11px] text-[#8A8C84]">
-                      Upload any image — Peel automatically converts it to Telegram's 100×100 PNG (&le;128 KB) cover spec. You can also right-click any sticker to set it as the cover.
+                      Upload any image and Peel automatically converts it to Telegram's 100×100 PNG (&le;128 KB) cover spec. You can also right-click any sticker to set it as the cover.
                     </p>
                     <div className="flex flex-wrap items-center gap-2.5">
                       <label className="px-4 py-2 rounded-xl bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer">
@@ -359,7 +359,7 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
                   ) : (
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[#C4C6BC]">
-                        No stickers selected — split the last <strong>{splitCount}</strong> sticker(s):
+                        No stickers selected. Split the last <strong>{splitCount}</strong> sticker(s):
                       </span>
                       <input
                         type="number"
