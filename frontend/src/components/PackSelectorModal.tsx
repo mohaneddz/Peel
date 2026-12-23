@@ -18,9 +18,9 @@ const PackIcon: React.FC<{ pack: PackSummary }> = ({ pack }) => {
   const [errored, setErrored] = useState(false);
 
   return (
-    <div className="w-13 h-13 flex items-center justify-center shrink-0 relative">
+    <div className="w-20 h-20 flex items-center justify-center shrink-0 relative">
       {!loaded && !errored && (
-        <div className="w-11 h-11 rounded-2xl bg-white/[0.05] animate-pulse" />
+        <div className="w-18 h-18 rounded-2xl bg-white/[0.05] animate-pulse" />
       )}
       {!errored && pack.icon_url ? (
         <img
@@ -29,12 +29,12 @@ const PackIcon: React.FC<{ pack: PackSummary }> = ({ pack }) => {
           loading="lazy"
           onLoad={() => setLoaded(true)}
           onError={() => setErrored(true)}
-          className={`w-11 h-11 object-contain sticker-cutout transition-opacity duration-200 ${
+          className={`w-20 h-20 object-contain sticker-cutout transition-opacity duration-200 group-hover:scale-105 ${
             loaded ? 'opacity-100' : 'opacity-0'
           }`}
         />
       ) : (
-        <Sparkles className="w-5 h-5 text-zinc-600" />
+        <Sparkles className="w-6 h-6 text-zinc-600" />
       )}
     </div>
   );
@@ -99,7 +99,7 @@ export const PackSelectorModal: React.FC<PackSelectorModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-5">
-      <div className="w-full max-w-2xl bg-[#111114] border border-white/[0.09] rounded-3xl shadow-[0_24px_80px_rgba(0,0,0,0.75)] flex flex-col max-h-[85vh] overflow-hidden">
+      <div className="w-full max-w-3xl bg-[#111114] border border-white/[0.09] rounded-3xl shadow-[0_24px_80px_rgba(0,0,0,0.75)] flex flex-col max-h-[85vh] overflow-hidden">
         <div className="px-6 pt-6 pb-4 flex items-start justify-between gap-4">
           <div>
             <div className="flex items-start gap-1.5">
@@ -168,50 +168,44 @@ export const PackSelectorModal: React.FC<PackSelectorModalProps> = ({
           {importError && <div className="text-[11px] text-rose-400">{importError}</div>}
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 pb-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="flex-1 overflow-y-auto px-6 pb-5 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 content-start">
           {filtered.map((pack) => {
             const isSel = selected.includes(pack.short_name);
-            const pct = Math.min(100, Math.round((pack.count / pack.capacity) * 100));
             return (
               <button
                 key={pack.short_name}
                 type="button"
                 onClick={() => toggle(pack.short_name)}
-                className={`group text-left p-3 rounded-2xl border transition-all duration-150 cursor-pointer flex items-center gap-3.5 ${
+                className={`group relative aspect-square p-3.5 rounded-2xl border transition-all duration-150 cursor-pointer flex flex-col items-center justify-between text-center ${
                   isSel
-                    ? 'bg-[#D7FA79]/[0.09] border-[#D7FA79] shadow-[0_0_20px_rgba(215,250,121,0.1)]'
-                    : 'bg-[#151519] border-white/[0.06] hover:bg-white/[0.05] hover:border-white/[0.15]'
+                    ? 'bg-[#D7FA79]/[0.10] border-[#D7FA79] shadow-[0_0_24px_rgba(215,250,121,0.12)]'
+                    : 'bg-[#151519] border-white/[0.06] hover:bg-white/[0.05] hover:border-white/[0.16]'
                 }`}
               >
-                <PackIcon pack={pack} />
-
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-bold text-[#F4F4F0] truncate">
-                    {pack.title}
-                  </div>
-                  <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-mono-code text-[#8A8C84] tabular-nums">
-                    <span className="truncate">@{pack.short_name}</span>
-                    <span>&middot;</span>
-                    <span className="shrink-0 text-[#C4C6BC]">
-                      {pack.count}/{pack.capacity}
-                    </span>
-                  </div>
-                  <div className="mt-2 h-[3px] w-full bg-white/[0.08] rounded-full overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-[#D7FA79]"
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                </div>
-
                 <div
-                  className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-all ${
+                  className={`absolute top-2.5 right-2.5 w-5 h-5 rounded-md border flex items-center justify-center transition-all ${
                     isSel
                       ? 'bg-[#D7FA79] border-[#D7FA79] text-[#141512]'
-                      : 'border-white/[0.18] bg-transparent group-hover:border-[#D7FA79]/60'
+                      : 'border-white/[0.18] bg-black/30 group-hover:border-[#D7FA79]/60'
                   }`}
                 >
                   {isSel && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                </div>
+
+                <div className="flex-1 flex items-center justify-center w-full pt-1">
+                  <PackIcon pack={pack} />
+                </div>
+
+                <div className="w-full min-w-0 pt-2">
+                  <div className="text-[13px] font-bold text-[#F4F4F0] truncate">
+                    {pack.title}
+                  </div>
+                  <div className="mt-0.5 text-[10px] font-mono-code text-[#8A8C84] tabular-nums truncate">
+                    @{pack.short_name}
+                  </div>
+                  <div className="mt-1 inline-block px-2 py-0.5 rounded-full bg-white/[0.05] text-[10px] font-mono-code font-bold text-[#C4C6BC] tabular-nums">
+                    {pack.count} stickers
+                  </div>
                 </div>
               </button>
             );
