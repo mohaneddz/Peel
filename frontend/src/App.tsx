@@ -2158,7 +2158,11 @@ export function App() {
                   }}
                 />
               ) : navSection === 'board' ? (
-                <main className="flex-1 overflow-x-auto overflow-y-hidden px-6 pb-20 pt-1 flex gap-3.5 min-w-0">
+                <main
+                  className={`flex-1 overflow-x-auto overflow-y-hidden px-6 pt-1 flex gap-3.5 min-w-0 ${
+                    selectedIds.length > 0 ? 'pb-16' : 'pb-3'
+                  }`}
+                >
                   {visibleLoadedPacks.map((pack, colIdx) => {
                     const filteredStickers = pack.stickers.filter((s) =>
                       matchesFilter(s, pack.title)
@@ -2244,7 +2248,11 @@ export function App() {
                   })}
                 </main>
               ) : (
-                <main className="flex-1 overflow-y-auto px-6 pb-24 pt-1 min-w-0">
+                <main
+                  className={`flex-1 overflow-y-auto px-6 pt-1 min-w-0 ${
+                    selectedIds.length > 0 ? 'pb-24' : 'pb-6'
+                  }`}
+                >
                   <SortableContext
                     items={flatVisibleItems.map((x) => x.sticker.instance_id || x.sticker.doc_id)}
                     strategy={rectSortingStrategy}
