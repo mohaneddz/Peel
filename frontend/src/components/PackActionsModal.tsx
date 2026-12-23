@@ -8,6 +8,7 @@ import {
   GitFork,
   GitMerge,
   Image as ImageIcon,
+  ImageDown,
   Loader2,
   Pencil,
   Plus,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { exportPackAsPosterPng } from '../packPosterExport';
 import type { LoadedPack } from '../types';
 
 type PackTab = 'manage' | 'duplicate' | 'merge' | 'split' | 'create' | 'delete';
@@ -224,6 +226,15 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
                   <ExternalLink className="w-3.5 h-3.5 text-[#D7FA79]" />
                   Open in Telegram
                 </a>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => runAction(() => exportPackAsPosterPng(pack))}
+                  className="px-3 py-2 rounded-xl bg-[#D7FA79]/15 hover:bg-[#D7FA79]/25 border border-[#D7FA79]/40 text-xs font-bold text-[#D7FA79] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ImageDown className="w-3.5 h-3.5" />
+                  Export Poster PNG
+                </button>
                 <a
                   href={`/api/packs/${encodeURIComponent(pack.short_name)}/export`}
                   download

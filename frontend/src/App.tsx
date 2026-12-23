@@ -27,6 +27,7 @@ import {
   Filter,
   FolderInput,
   History,
+  ImageDown,
   Layers,
   LayoutGrid,
   Loader2,
@@ -53,6 +54,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api';
+import { exportPackAsPosterPng } from './packPosterExport';
 import {
   ensurePixelColors,
   loadAiCaptions,
@@ -678,6 +680,21 @@ export function App() {
       }
     }
   }, [packs]);
+
+  const [exportingPoster, setExportingPoster] = useState(false);
+
+  const handleExportPoster = async (pack: LoadedPack) => {
+    if (exportingPoster) return;
+    setExportingPoster(true);
+    try {
+      await exportPackAsPosterPng(pack, (msg) => showToast(msg));
+      showToast(`Exported "${pack.title}" poster PNG!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to export poster');
+    } finally {
+      setExportingPoster(false);
+    }
+  };
 
   const handleRunVisionIndex = async () => {
     if (visionIndexing) return;
@@ -1838,14 +1855,30 @@ export function App() {
 
           <div className="relative z-10 flex items-center gap-2 shrink-0">
             {activeFocusedPack && (
-              <button
-                type="button"
-                onClick={() => setPackActionTarget({ pack: activeFocusedPack, tab: 'manage' })}
-                className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-semibold text-[#E2E4DC] flex items-center gap-1.5 cursor-pointer"
-              >
-                <Settings2 className="w-3.5 h-3.5 text-[#D7FA79]" />
-                Pack Settings
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={exportingPoster}
+                  onClick={() => handleExportPoster(activeFocusedPack)}
+                  title="Export this entire sticker pack as a single high-res Peel poster PNG"
+                  className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-semibold text-[#E2E4DC] flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                >
+                  {exportingPoster ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D7FA79]" />
+                  ) : (
+                    <ImageDown className="w-3.5 h-3.5 text-[#D7FA79]" />
+                  )}
+                  {exportingPoster ? 'Exporting...' : 'Export Image'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPackActionTarget({ pack: activeFocusedPack, tab: 'manage' })}
+                  className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-semibold text-[#E2E4DC] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Settings2 className="w-3.5 h-3.5 text-[#D7FA79]" />
+                  Pack Settings
+                </button>
+              </>
             )}
 
             <button
