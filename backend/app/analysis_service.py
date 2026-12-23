@@ -10,8 +10,45 @@ from typing import Any
 import cv2
 import numpy as np
 from PIL import Image
-from scipy.fftpack import dct
-from sklearn.cluster import AgglomerativeClustering
+
+try:
+    from sklearn.cluster import AgglomerativeClustering
+except ImportError:
+    AgglomerativeClustering = None  # type: ignore[assignment]
+
+
+def cosine_cluster(mat: np.ndarray, n_clusters: int) -> np.ndarray:
+    """Cluster L2-normalized rows into n_clusters using sklearn if available, else pure NumPy."""
+    n = mat.shape[0]
+    if n <= 1 or n_clusters <= 1:
+        return np.zeros(n, dtype=int)
+    k = min(n, n_clusters)
+    if AgglomerativeClustering is not None:
+        return AgglomerativeClustering(n_clusters=k, metric="cosine", linkage="average").fit_predict(mat)
+    # Pure-NumPy deterministic k-means++ on cosine similarity
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    X = mat / norms
+    centroids = [X[0]]
+    for _ in range(1, k):
+        sims = X @ np.stack(centroids, axis=0).T
+        min_dist = 1.0 - sims.max(axis=1)
+        centroids.append(X[int(np.argmax(min_dist))])
+    C = np.stack(centroids, axis=0)
+    labels = np.zeros(n, dtype=int)
+    for _ in range(12):
+        labels = np.argmax(X @ C.T, axis=1)
+        new_C = []
+        for cid in range(k):
+            members = X[labels == cid]
+            if len(members) > 0:
+                mean = members.mean(axis=0)
+                norm = np.linalg.norm(mean)
+                new_C.append(mean / norm if norm > 0 else C[cid])
+            else:
+                new_C.append(C[cid])
+        C = np.stack(new_C, axis=0)
+    return labels
 
 from .models import (
     AutoSortPackInput,
@@ -241,7 +278,7 @@ def _compute_dhash(gray_img: np.ndarray, hash_size: int = 8) -> str:
 
 def _compute_phash(gray_img: np.ndarray, hash_size: int = 8) -> str:
     resized = cv2.resize(gray_img, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
-    d = dct(dct(resized, axis=0, norm="ortho"), axis=1, norm="ortho")
+    d = cv2.dct(resized)
     low = d[:hash_size, :hash_size].flatten()
     # Exclude DC component from median
     med = float(np.median(low[1:]))
@@ -307,7 +344,7 @@ def _extract_embedding(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
 
     # 4. Low-frequency DCT texture signature (6x6 = 36 dims)
     gray32 = cv2.resize(gray, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
-    d = dct(dct(gray32, axis=0, norm="ortho"), axis=1, norm="ortho")
+    d = cv2.dct(gray32)
     dct_feat = d[:6, :6].flatten()
     dct_norm = float(np.linalg.norm(dct_feat)) + 1e-6
     dct_feat = dct_feat / dct_norm
@@ -878,8 +915,7 @@ class AnalysisService:
         mat = np.stack([e if e is not None else np.zeros(dim, dtype=np.float32) for e in embs], axis=0)
         n_clusters = max(2, min(len(doc_ids) // 5, 24))
         try:
-            model = AgglomerativeClustering(n_clusters=n_clusters, metric="cosine", linkage="average")
-            labels = model.fit_predict(mat)
+            labels = cosine_cluster(mat, n_clusters)
         except Exception:
             labels = np.zeros(len(doc_ids), dtype=int)
 

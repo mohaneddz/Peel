@@ -1,0 +1,10 @@
+backend/.venv
+backend/.cache
+backend/.backups
+backend/.runtime_sessions
+backend/.env
+backend/__pycache__
+backend/app/__pycache__
+backend/benchmark_and_verify.py
+frontend/node_modules
+.git

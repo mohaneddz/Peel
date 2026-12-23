@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { FolderKey, KeyRound, Lock, Phone, ShieldCheck } from 'lucide-react';
 import { api } from '../api';
 import type { AuthStatusResponse } from '../types';
@@ -13,8 +13,13 @@ const LS_SESSION = 'peel_session_path';
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onConnected }) => {
   const [tab, setTab] = useState<'browser' | 'local' | 'session'>('browser');
+  const [hosted, setHosted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.health().then((h) => setHosted(Boolean(h?.hosted))).catch(() => {});
+  }, []);
 
   const [apiId, setApiId] = useState('');
   const [apiHash, setApiHash] = useState('');
@@ -97,11 +102,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onConnected }) => {
           <PeelLogo showStickerTag />
         </div>
 
-        <div className="grid grid-cols-3 gap-1 p-2 bg-[#0E0E11] border-b border-white/[0.06]">
+        <div className={`grid ${hosted ? 'grid-cols-2' : 'grid-cols-3'} gap-1 p-2 bg-[#0E0E11] border-b border-white/[0.06]`}>
           {(
             [
               ['browser', 'Telegram Login', <Phone key="p" className="w-3.5 h-3.5" />],
-              ['local', 'Local Session', <FolderKey key="f" className="w-3.5 h-3.5" />],
+              ...(!hosted ? ([['local', 'Local Session', <FolderKey key="f" className="w-3.5 h-3.5" />]] as const) : []),
               ['session', 'Session String', <KeyRound key="k" className="w-3.5 h-3.5" />],
             ] as const
           ).map(([id, label, icon]) => (

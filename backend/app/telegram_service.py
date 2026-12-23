@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from collections import OrderedDict
+from contextvars import ContextVar
 import gzip
 import hashlib
+import hmac
 import io
 import json
+import os
 import re
 import zipfile
 from datetime import datetime
@@ -23,13 +28,40 @@ from .models import (
     StickerItem,
 )
 
+IS_VERCEL = bool(os.environ.get("VERCEL"))
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-CACHE_DIR = BACKEND_DIR / ".cache"
+DATA_ROOT = Path("/tmp/peel_data") if IS_VERCEL else BACKEND_DIR
+CACHE_DIR = DATA_ROOT / ".cache"
 MEDIA_CACHE_DIR = CACHE_DIR / "media"
 THUMB_CACHE_DIR = CACHE_DIR / "thumbs"
 PACK_ICON_CACHE_DIR = CACHE_DIR / "pack_icons"
-RUNTIME_SESSIONS_DIR = BACKEND_DIR / ".runtime_sessions"
-BACKUPS_DIR = BACKEND_DIR / ".backups"
+RUNTIME_SESSIONS_DIR = DATA_ROOT / ".runtime_sessions"
+BACKUPS_DIR = DATA_ROOT / ".backups"
+
+SESSION_COOKIE_NAME = "peel_session"
+_SESSION_SECRET = os.environ.get("PEEL_SESSION_SECRET", "peel-stateless-session-v1-key").encode("utf-8")
+
+
+def encode_session_cookie(payload: dict) -> str:
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(raw).decode("ascii")
+    sig = hmac.new(_SESSION_SECRET, b64.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+    return f"{b64}.{sig}"
+
+
+def decode_session_cookie(token: str | None) -> dict | None:
+    if not token or "." not in token:
+        return None
+    try:
+        b64, sig = token.rsplit(".", 1)
+        expected = hmac.new(_SESSION_SECRET, b64.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+        if not hmac.compare_digest(sig, expected):
+            return None
+        raw = base64.urlsafe_b64decode(b64.encode("ascii"))
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
 
 for _d in (CACHE_DIR, MEDIA_CACHE_DIR, THUMB_CACHE_DIR, PACK_ICON_CACHE_DIR, RUNTIME_SESSIONS_DIR, BACKUPS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
@@ -122,6 +154,8 @@ class TelegramManager:
         self.lock = asyncio.Lock()
         self.client: TelegramClient | None = None
         self.mode: Literal["none", "local", "browser", "session_string"] = "none"
+        self._api_id: int | None = None
+        self._api_hash: str | None = None
         self.pending_phone: str | None = None
         self.pending_phone_code_hash: str | None = None
         self.needs_password: bool = False
@@ -142,6 +176,8 @@ class TelegramManager:
                 pass
         self.client = None
         self.mode = "none"
+        self._api_id = None
+        self._api_hash = None
         self.pending_phone = None
         self.pending_phone_code_hash = None
         self.needs_password = False
@@ -225,6 +261,8 @@ class TelegramManager:
             sent = await client.send_code_request(phone.strip())
             self.client = client
             self.mode = "browser"
+            self._api_id = int(api_id)
+            self._api_hash = api_hash.strip()
             self.pending_phone = phone.strip()
             self.pending_phone_code_hash = sent.phone_code_hash
             self.needs_password = False
@@ -281,8 +319,58 @@ class TelegramManager:
                 raise ValueError("Provided session string is invalid or expired.")
             self.client = client
             self.mode = "session_string"
+            self._api_id = int(api_id)
+            self._api_hash = api_hash.strip()
             user = await self._get_user_info_unlocked()
             return AuthStatusResponse(connected=True, mode="session_string", user=user)
+
+    def export_cookie_payload(self) -> dict | None:
+        if self.client is None or not self._api_id or not self._api_hash:
+            return None
+        if not isinstance(self.client.session, StringSession):
+            return None
+        session_str = self.client.session.save()
+        if not session_str:
+            return None
+        return {
+            "api_id": self._api_id,
+            "api_hash": self._api_hash,
+            "session_string": session_str,
+            "mode": self.mode,
+            "pending_phone": self.pending_phone,
+            "pending_phone_code_hash": self.pending_phone_code_hash,
+            "needs_password": self.needs_password,
+        }
+
+    async def restore_from_cookie(self, payload: dict) -> None:
+        async with self.lock:
+            api_id = int(payload.get("api_id") or 0)
+            api_hash = str(payload.get("api_hash") or "").strip()
+            session_str = str(payload.get("session_string") or "").strip()
+            if not api_id or not api_hash or not session_str:
+                return
+            if self.client is not None:
+                # Already hydrated in this warm container
+                if not self.client.is_connected():
+                    try:
+                        await self.client.connect()
+                    except Exception:
+                        pass
+                return
+            client = TelegramClient(
+                StringSession(session_str),
+                api_id,
+                api_hash,
+                flood_sleep_threshold=60,
+            )
+            await client.connect()
+            self.client = client
+            self._api_id = api_id
+            self._api_hash = api_hash
+            self.mode = payload.get("mode") or "browser"
+            self.pending_phone = payload.get("pending_phone")
+            self.pending_phone_code_hash = payload.get("pending_phone_code_hash")
+            self.needs_password = bool(payload.get("needs_password"))
 
     async def _require_client_unlocked(self) -> TelegramClient:
         if self.client is None:
@@ -919,4 +1007,41 @@ class TelegramManager:
             return None
 
 
-telegram_manager = TelegramManager()
+_default_manager = TelegramManager()
+_current_manager: ContextVar[TelegramManager] = ContextVar("peel_current_manager", default=_default_manager)
+_session_pool: OrderedDict[str, TelegramManager] = OrderedDict()
+_MAX_POOLED_MANAGERS = 24
+
+
+def get_pooled_manager(cookie_token: str | None) -> tuple[TelegramManager, dict | None]:
+    payload = decode_session_cookie(cookie_token)
+    if not payload:
+        return TelegramManager(), None
+    key = hashlib.sha256(
+        f"{payload.get('api_id')}:{payload.get('session_string', '')[:48]}".encode("utf-8")
+    ).hexdigest()[:24]
+    mgr = _session_pool.get(key)
+    if mgr is None:
+        mgr = TelegramManager()
+        _session_pool[key] = mgr
+        while len(_session_pool) > _MAX_POOLED_MANAGERS:
+            _session_pool.popitem(last=False)
+    else:
+        _session_pool.move_to_end(key)
+    return mgr, payload
+
+
+def set_current_manager(mgr: TelegramManager):
+    return _current_manager.set(mgr)
+
+
+def reset_current_manager(token) -> None:
+    _current_manager.reset(token)
+
+
+class _TelegramManagerProxy:
+    def __getattr__(self, name: str):
+        return getattr(_current_manager.get(), name)
+
+
+telegram_manager: TelegramManager = _TelegramManagerProxy()  # type: ignore[assignment]

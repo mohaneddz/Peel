@@ -8,9 +8,8 @@ from typing import Any, Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
-from sklearn.cluster import AgglomerativeClustering
 
-from .analysis_service import analysis_service
+from .analysis_service import analysis_service, cosine_cluster
 from .groq_service import GroqRateLimitError, groq_service
 from .models import StickerAnalysis
 from .telegram_service import CACHE_DIR
@@ -579,8 +578,7 @@ class OrganizeService:
                 if target_k == 1:
                     labels = np.zeros(len(remaining), dtype=int)
                 else:
-                    model = AgglomerativeClustering(n_clusters=target_k, metric="cosine", linkage="average")
-                    labels = model.fit_predict(mat)
+                    labels = cosine_cluster(mat, target_k)
             else:
                 labels = np.zeros(len(remaining), dtype=int)
 

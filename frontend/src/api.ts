@@ -23,6 +23,7 @@ import type {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const isForm = init?.body instanceof FormData;
   const res = await fetch(path, {
+    credentials: 'same-origin',
     headers: isForm ? init?.headers : { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   });
@@ -40,6 +41,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  health: () => request<{ ok: boolean; hosted?: boolean }>('/api/health'),
   authStatus: () => request<AuthStatusResponse>('/api/auth/status'),
   authLocal: (api_json_path: string, session_path: string) =>
     request<AuthStatusResponse>('/api/auth/local', {

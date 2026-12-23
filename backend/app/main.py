@@ -3,9 +3,9 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .analysis_service import analysis_service
@@ -56,7 +56,15 @@ from .organize_service import (
     organize_service,
 )
 from .studio_state_service import studio_state_service
-from .telegram_service import telegram_manager
+from .telegram_service import (
+    IS_VERCEL,
+    SESSION_COOKIE_NAME,
+    encode_session_cookie,
+    get_pooled_manager,
+    reset_current_manager,
+    set_current_manager,
+    telegram_manager,
+)
 
 
 @asynccontextmanager
@@ -80,9 +88,44 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def multi_user_session_middleware(request: Request, call_next):
+    if not IS_VERCEL:
+        return await call_next(request)
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+    mgr, payload = get_pooled_manager(cookie_token)
+    if payload is not None and not request.url.path.startswith("/api/health"):
+        try:
+            await mgr.restore_from_cookie(payload)
+        except Exception:
+            pass
+    ctx_token = set_current_manager(mgr)
+    try:
+        return await call_next(request)
+    finally:
+        reset_current_manager(ctx_token)
+
+
+def _attach_session_cookie(response: Response) -> None:
+    if not IS_VERCEL:
+        return
+    payload = telegram_manager.export_cookie_payload()
+    if payload:
+        token = encode_session_cookie(payload)
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            httponly=True,
+            secure=True,
+            samesite="lax",
+            max_age=60 * 60 * 24 * 30,
+            path="/",
+        )
+
+
 @app.get("/api/health")
 async def health():
-    return {"ok": True}
+    return {"ok": True, "hosted": IS_VERCEL}
 
 
 # --- Auth Endpoints ---
@@ -94,6 +137,11 @@ async def auth_status():
 
 @app.post("/api/auth/local", response_model=AuthStatusResponse)
 async def auth_local(req: LocalAuthRequest):
+    if IS_VERCEL:
+        raise HTTPException(
+            status_code=400,
+            detail="Local session files are only available when running Peel locally. Use Telegram Login or Session String.",
+        )
     try:
         return await telegram_manager.connect_local(req.api_json_path, req.session_path)
     except Exception as exc:
@@ -101,32 +149,40 @@ async def auth_local(req: LocalAuthRequest):
 
 
 @app.post("/api/auth/credentials", response_model=AuthStatusResponse)
-async def auth_credentials(req: CredentialsStartRequest):
+async def auth_credentials(req: CredentialsStartRequest, response: Response):
     try:
-        return await telegram_manager.start_browser_login(req.api_id, req.api_hash, req.phone)
+        res = await telegram_manager.start_browser_login(req.api_id, req.api_hash, req.phone)
+        _attach_session_cookie(response)
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/auth/verify", response_model=AuthStatusResponse)
-async def auth_verify(req: CredentialsVerifyRequest):
+async def auth_verify(req: CredentialsVerifyRequest, response: Response):
     try:
-        return await telegram_manager.verify_browser_login(req.code, req.password)
+        res = await telegram_manager.verify_browser_login(req.code, req.password)
+        _attach_session_cookie(response)
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/auth/session-string", response_model=AuthStatusResponse)
-async def auth_session_string(req: SessionStringAuthRequest):
+async def auth_session_string(req: SessionStringAuthRequest, response: Response):
     try:
-        return await telegram_manager.connect_session_string(req.api_id, req.api_hash, req.session_string)
+        res = await telegram_manager.connect_session_string(req.api_id, req.api_hash, req.session_string)
+        _attach_session_cookie(response)
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/auth/logout")
-async def auth_logout():
+async def auth_logout(response: Response):
     await telegram_manager.disconnect()
+    if IS_VERCEL:
+        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return {"ok": True}
 
 
