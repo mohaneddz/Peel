@@ -502,7 +502,13 @@ class TelegramManager:
                 except Exception:
                     return False, is_animated, is_video
 
-        cache_results = await asyncio.gather(*(ensure_cached(d) for d in docs))
+        if IS_VERCEL:
+            cache_results = [
+                (True, _doc_ext(d.mime_type or "image/webp") == "tgs", _doc_ext(d.mime_type or "image/webp") == "webm")
+                for d in docs
+            ]
+        else:
+            cache_results = await asyncio.gather(*(ensure_cached(d) for d in docs))
 
         emoji_map: dict[int, list[str]] = {d.id: [] for d in docs}
         for pack_entry in ss.packs:
@@ -529,8 +535,8 @@ class TelegramManager:
                     is_animated=is_anim,
                     is_video=is_vid,
                     has_preview=has_prev,
-                    preview_url=f"/api/media/{doc_id}",
-                    original_url=f"/api/media/{doc_id}/original",
+                    preview_url="" if IS_VERCEL else f"/api/media/{doc_id}?pack={slug}",
+                    original_url=f"/api/media/{doc_id}/original?pack={slug}",
                     file_size=int(getattr(doc, "size", 0) or 0),
                 )
             )
@@ -915,10 +921,91 @@ class TelegramManager:
             zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         return buf.getvalue()
 
+    async def fetch_thumbs_batch(self, short_name: str, doc_ids: list[str]) -> dict[str, str]:
+        """Download tiny Telegram thumbnails concurrently and return inline base64 data URLs."""
+        if not doc_ids:
+            return {}
+        async with self.lock:
+            client = await self._require_client_unlocked()
+            # Ensure docs are indexed in this container (1 tiny MTProto call on cold start)
+            missing_in_mem = [d for d in doc_ids if d not in self._doc_cache]
+            if missing_in_mem:
+                ss = self._live_sets_cache.get(short_name)
+                if ss is None:
+                    ss = await client(
+                        functions.messages.GetStickerSetRequest(types.InputStickerSetShortName(short_name), 0)
+                    )
+                    self._index_live_set(ss)
+
+            sem = asyncio.Semaphore(20)
+
+            def _detect_mime_and_bytes(raw: bytes) -> tuple[str, bytes]:
+                if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+                    return "image/webp", raw
+                if raw[:8] == b"\x89PNG\r\n\x1a\n":
+                    return "image/png", raw
+                if raw[:2] == b"\xff\xd8":
+                    return "image/jpeg", raw
+                try:
+                    with Image.open(io.BytesIO(raw)) as img:
+                        rgba = img.convert("RGBA")
+                        rgba.thumbnail((160, 160), Image.Resampling.LANCZOS)
+                        out = io.BytesIO()
+                        rgba.save(out, format="WEBP", quality=78)
+                        return "image/webp", out.getvalue()
+                except Exception:
+                    return "image/webp", raw
+
+            async def _fetch_one(did: str) -> tuple[str, str | None]:
+                # 1. Check /tmp cache first (instant!)
+                for ext, mime in (("webp", "image/webp"), ("png", "image/png"), ("jpg", "image/jpeg")):
+                    p = THUMB_CACHE_DIR / f"{did}.{ext}"
+                    if p.is_file():
+                        b = p.read_bytes()
+                        if b:
+                            return did, f"data:{mime};base64,{base64.b64encode(b).decode('ascii')}"
+
+                cached = self._doc_cache.get(did)
+                if cached is None:
+                    return did, None
+                doc = cached[0]
+                async with sem:
+                    try:
+                        thumbs = getattr(doc, "thumbs", None) or []
+                        raw: bytes | None = None
+                        if thumbs:
+                            raw = await client.download_media(doc, thumb=-1, file=bytes)
+                        if not raw and _doc_ext(doc.mime_type) in ("webp", "png"):
+                            raw = await client.download_media(doc, file=bytes)
+                        if not raw:
+                            return did, None
+                        mime, data = _detect_mime_and_bytes(raw)
+                        ext = "webp" if "webp" in mime else ("png" if "png" in mime else "jpg")
+                        try:
+                            (THUMB_CACHE_DIR / f"{did}.{ext}").write_bytes(data)
+                        except Exception:
+                            pass
+                        return did, f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+                    except Exception:
+                        return did, None
+
+            pairs = await asyncio.gather(*(_fetch_one(d) for d in doc_ids[:48]))
+            return {did: url for did, url in pairs if url}
+
+    async def ensure_media_thumb(self, doc_id: str, pack_short_name: str | None = None) -> Path | None:
+        existing = self.get_cached_thumb_path(doc_id)
+        if existing is not None:
+            return existing
+        if not pack_short_name:
+            return None
+        await self.fetch_thumbs_batch(pack_short_name, [doc_id])
+        return self.get_cached_thumb_path(doc_id)
+
     def get_cached_thumb_path(self, doc_id: str) -> Path | None:
-        p = THUMB_CACHE_DIR / f"{doc_id}.png"
-        if p.is_file():
-            return p
+        for ext in ("webp", "png", "jpg"):
+            p = THUMB_CACHE_DIR / f"{doc_id}.{ext}"
+            if p.is_file():
+                return p
         for ext in ("webp", "png", "webm"):
             raw = MEDIA_CACHE_DIR / f"{doc_id}.{ext}"
             if raw.is_file():

@@ -343,13 +343,26 @@ async def get_pack_icon(short_name: str):
     )
 
 
+@app.post("/api/packs/{short_name}/thumbs")
+async def get_pack_thumbs_batch(short_name: str, payload: dict):
+    doc_ids = [str(d) for d in (payload.get("doc_ids") or []) if d]
+    try:
+        thumbs = await telegram_manager.fetch_thumbs_batch(short_name, doc_ids)
+        return {"thumbs": thumbs}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/api/media/{doc_id}")
-async def get_media(doc_id: str):
-    path = telegram_manager.get_cached_thumb_path(doc_id)
+async def get_media(doc_id: str, pack: str | None = None):
+    path = await telegram_manager.ensure_media_thumb(doc_id, pack_short_name=pack)
     if path is None:
         raise HTTPException(status_code=404, detail="Sticker media not cached yet")
-    media_type = "image/png" if path.suffix == ".png" else (
-        "image/webp" if path.suffix == ".webp" else "video/webm"
+    media_type = (
+        "image/png" if path.suffix == ".png" else
+        "image/webp" if path.suffix == ".webp" else
+        "image/jpeg" if path.suffix == ".jpg" else
+        "video/webm"
     )
     return FileResponse(
         path,

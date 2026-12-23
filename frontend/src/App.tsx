@@ -294,6 +294,83 @@ export function App() {
     }
   }, []);
 
+  const thumbCacheRef = useRef<Map<string, string>>(new Map());
+  const thumbStreamTokenRef = useRef(0);
+
+  const applyThumbMap = useCallback((newThumbs: Record<string, string>) => {
+    const keys = Object.keys(newThumbs);
+    if (keys.length === 0) return;
+    for (const k of keys) {
+      thumbCacheRef.current.set(k, newThumbs[k]);
+    }
+    const patch = (list: LoadedPack[]) =>
+      list.map((p) => {
+        let changed = false;
+        const nextStickers = p.stickers.map((s) => {
+          const url = newThumbs[s.doc_id];
+          if (url && s.preview_url !== url) {
+            changed = true;
+            return { ...s, preview_url: url };
+          }
+          return s;
+        });
+        return changed ? { ...p, stickers: nextStickers } : p;
+      });
+    setPacks(patch);
+    setLivePacks(patch);
+  }, []);
+
+  const streamPackThumbs = useCallback(
+    async (loadedPacks: LoadedPack[]) => {
+      const token = ++thumbStreamTokenRef.current;
+      // First apply any already-cached thumbs instantly
+      const instantHits: Record<string, string> = {};
+      const jobs: Array<{ slug: string; docIds: string[] }> = [];
+      const CHUNK = 30;
+      for (const p of loadedPacks) {
+        const missing: string[] = [];
+        for (const s of p.stickers) {
+          const cached = thumbCacheRef.current.get(s.doc_id);
+          if (cached) {
+            instantHits[s.doc_id] = cached;
+          } else if (!s.preview_url) {
+            missing.push(s.doc_id);
+          }
+        }
+        for (let i = 0; i < missing.length; i += CHUNK) {
+          jobs.push({ slug: p.short_name, docIds: missing.slice(i, i + CHUNK) });
+        }
+      }
+      if (Object.keys(instantHits).length > 0) {
+        applyThumbMap(instantHits);
+      }
+      if (jobs.length === 0) return;
+
+      // Run 3 concurrent batch workers so visible packs snap in < 1s
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < jobs.length) {
+          if (thumbStreamTokenRef.current !== token) return;
+          const job = jobs[cursor++];
+          try {
+            const res = await api.fetchPackThumbs(job.slug, job.docIds);
+            if (thumbStreamTokenRef.current !== token) return;
+            if (res?.thumbs) applyThumbMap(res.thumbs);
+          } catch {
+            // fallback: let individual self-healing URLs handle any failed chunk
+            const fallback: Record<string, string> = {};
+            for (const did of job.docIds) {
+              fallback[did] = `/api/media/${did}?pack=${encodeURIComponent(job.slug)}`;
+            }
+            if (thumbStreamTokenRef.current === token) applyThumbMap(fallback);
+          }
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+    },
+    [applyThumbMap]
+  );
+
   const handleLoadPacks = async (shortNames: string[], forceRefresh = false) => {
     setLoadingPacks(true);
     try {
@@ -308,6 +385,9 @@ export function App() {
       setClusterMap({});
       if (loaded.length > 0) setFocusedPackSlug(loaded[0].short_name);
       setShowPackSelector(false);
+
+      // Stream batched tiny thumbnails immediately (instant on Vercel!)
+      void streamPackThumbs(loaded);
 
       // Check for matching auto-saved local draft
       try {
@@ -325,7 +405,11 @@ export function App() {
 
       const allIds = loaded.flatMap((p) => p.stickers.map((s) => s.doc_id));
       showToast(`Loaded ${loaded.length} pack${loaded.length === 1 ? '' : 's'} (${allIds.length} stickers)`);
-      runAnalysis(allIds);
+      // Only auto-run heavy local CV analysis when media is already on local disk
+      const needsThumbStream = loaded.some((p) => p.stickers.some((s) => !s.preview_url));
+      if (!needsThumbStream) {
+        runAnalysis(allIds);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load packs');
     } finally {
@@ -338,7 +422,11 @@ export function App() {
     if (!fresh) return;
     setLivePacks((prev) => prev.map((p) => (p.short_name === shortName ? clonePacks([fresh])[0] : p)));
     setPacks((prev) => prev.map((p) => (p.short_name === shortName ? clonePacks([fresh])[0] : p)));
-    runAnalysis(fresh.stickers.map((s) => s.doc_id));
+    void streamPackThumbs([fresh]);
+    const needsThumbStream = fresh.stickers.some((s) => !s.preview_url);
+    if (!needsThumbStream) {
+      runAnalysis(fresh.stickers.map((s) => s.doc_id));
+    }
     showToast(`Refreshed "${fresh.title}"`);
   };
 

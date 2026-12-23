@@ -72,6 +72,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ short_names, force_refresh }),
     }),
+  fetchPackThumbs: (short_name: string, doc_ids: string[]) =>
+    request<{ thumbs: Record<string, string> }>(
+      `/api/packs/${encodeURIComponent(short_name)}/thumbs`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ doc_ids }),
+      }
+    ),
   checkShortName: (short_name: string) =>
     request<{ short_name: string; available: boolean }>(
       `/api/packs/check-short-name?short_name=${encodeURIComponent(short_name)}`

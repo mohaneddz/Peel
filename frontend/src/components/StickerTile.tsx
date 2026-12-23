@@ -153,13 +153,18 @@ export const StickerTile: React.FC<StickerTileProps> = React.memo(({
           </span>
         )}
 
-        <img
-          src={sticker.preview_url}
-          alt={`Sticker #${index + 1}`}
-          loading="lazy"
-          draggable={false}
-          className="max-w-full max-h-full object-contain transition-transform duration-150 group-hover:scale-[1.04] pointer-events-none"
-        />
+        {sticker.preview_url ? (
+          <img
+            src={sticker.preview_url}
+            alt={`Sticker #${index + 1}`}
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            className="max-w-full max-h-full object-contain transition-transform duration-150 group-hover:scale-[1.04] pointer-events-none"
+          />
+        ) : (
+          <div className="w-[72%] h-[72%] rounded-xl bg-white/[0.05] animate-pulse" />
+        )}
       </div>
 
       {/* Peel footer strip */}
