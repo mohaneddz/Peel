@@ -82,6 +82,14 @@ export interface DuplicateMatch {
   similarity: number;
 }
 
+export interface ReplacementSuggestion {
+  doc_id: string;
+  independence_score: number;
+  fit_score: number;
+  combined_score: number;
+  reason: string;
+}
+
 export interface DuplicateGroup {
   id: string;
   max_similarity: number;

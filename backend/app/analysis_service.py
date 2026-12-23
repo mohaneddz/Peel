@@ -19,6 +19,7 @@ from .models import (
     AutoSortResponse,
     DuplicateGroup,
     DuplicateMatch,
+    ReplacementSuggestion,
     StickerAnalysis,
 )
 from .studio_state_service import studio_state_service
@@ -556,6 +557,91 @@ class AnalysisService:
             scored.append(DuplicateMatch(doc_id=cid, similarity=round(sim, 3)))
         scored.sort(key=lambda m: m.similarity, reverse=True)
         return scored[:top_k]
+
+    def suggest_replacements(
+        self,
+        anchor_doc_id: str,
+        incoming_doc_id: str,
+        target_pack_doc_ids: list[str],
+        source_pack_doc_ids: list[str],
+        top_k: int = 4,
+    ) -> list[ReplacementSuggestion]:
+        """Find stickers in target_pack that are independent (loners) there AND fit well in source_pack."""
+        all_ids = list(dict.fromkeys([anchor_doc_id, incoming_doc_id, *target_pack_doc_ids, *source_pack_doc_ids]))
+        self.analyze_batch(all_ids, run_ocr=False)
+
+        source_peers = [d for d in source_pack_doc_ids if d != incoming_doc_id and d in self._embeddings]
+        target_peers = [d for d in target_pack_doc_ids if d in self._embeddings]
+
+        # Dominant background & text profile of source_pack (where the replacement will go)
+        src_bgs = [self._meta_cache.get(d, {}).get("background_type", "unknown") for d in source_peers]
+        src_text_ratio = (
+            sum(1 for d in source_peers if self._meta_cache.get(d, {}).get("has_text", False))
+            / max(len(source_peers), 1)
+        )
+        src_bg_counts: dict[str, int] = {}
+        for bg in src_bgs:
+            src_bg_counts[bg] = src_bg_counts.get(bg, 0) + 1
+        dominant_src_bg = max(src_bg_counts, key=src_bg_counts.get) if src_bg_counts else "unknown"
+
+        src_mat = np.stack([self._embeddings[d] for d in source_peers], axis=0) if source_peers else None
+        tgt_mat = np.stack([self._embeddings[d] for d in target_peers], axis=0) if target_peers else None
+        tgt_idx = {d: i for i, d in enumerate(target_peers)}
+
+        suggestions: list[ReplacementSuggestion] = []
+        for cand in target_pack_doc_ids:
+            if cand == anchor_doc_id or cand == incoming_doc_id:
+                continue
+            emb = self._embeddings.get(cand)
+            if emb is None:
+                continue
+
+            # 1. Independence in target_pack: 1 - average similarity to its top-3 closest neighbors in target_pack
+            indep = 0.5
+            if tgt_mat is not None and len(target_peers) > 1:
+                sims = np.clip(tgt_mat @ emb, 0.0, 1.0)
+                if cand in tgt_idx:
+                    sims[tgt_idx[cand]] = -1.0
+                k = min(3, len(target_peers) - 1)
+                top_sims = np.sort(sims)[-k:]
+                indep = float(np.clip(1.0 - float(top_sims.mean()), 0.0, 1.0))
+
+            # 2. Fit in source_pack: top-3 visual similarity to source_pack + style/text harmony
+            fit = 0.5
+            if src_mat is not None and len(source_peers) > 0:
+                s_sims = np.clip(src_mat @ emb, 0.0, 1.0)
+                k = min(3, len(source_peers))
+                fit = float(np.sort(s_sims)[-k:].mean())
+
+            meta = self._meta_cache.get(cand, {})
+            bg_bonus = 0.12 if meta.get("background_type") == dominant_src_bg else 0.0
+            cand_has_text = bool(meta.get("has_text", False))
+            text_bonus = 0.08 if ((src_text_ratio >= 0.5 and cand_has_text) or (src_text_ratio < 0.5 and not cand_has_text)) else 0.0
+            fit_total = float(np.clip(fit + bg_bonus + text_bonus, 0.0, 1.0))
+
+            combined = round(0.52 * indep + 0.48 * fit_total, 4)
+
+            reasons: list[str] = []
+            if indep >= 0.45:
+                reasons.append("standalone in current pack")
+            if fit_total >= 0.65:
+                reasons.append("matches other pack's vibe")
+            if bg_bonus > 0:
+                reasons.append(f"same {dominant_src_bg} bg")
+            reason_str = ", ".join(reasons) if reasons else "balanced swap candidate"
+
+            suggestions.append(
+                ReplacementSuggestion(
+                    doc_id=cand,
+                    independence_score=round(indep, 3),
+                    fit_score=round(fit_total, 3),
+                    combined_score=combined,
+                    reason=reason_str.capitalize(),
+                )
+            )
+
+        suggestions.sort(key=lambda x: x.combined_score, reverse=True)
+        return suggestions[:top_k]
 
     def _order_by_similarity_chain(self, doc_ids: list[str]) -> list[str]:
         if len(doc_ids) <= 2:

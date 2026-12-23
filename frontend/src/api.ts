@@ -10,6 +10,7 @@ import type {
   LoadedPack,
   PackRuleConfig,
   PackSummary,
+  ReplacementSuggestion,
   StickerAnalysis,
   StudioStateResponse,
 } from './types';
@@ -184,6 +185,17 @@ export const api = {
     request<DuplicateMatch[]>('/api/analyze/similar', {
       method: 'POST',
       body: JSON.stringify({ target_doc_id, candidate_doc_ids, top_k }),
+    }),
+  suggestReplacements: (payload: {
+    anchor_doc_id: string;
+    incoming_doc_id: string;
+    target_pack_doc_ids: string[];
+    source_pack_doc_ids: string[];
+    top_k?: number;
+  }) =>
+    request<ReplacementSuggestion[]>('/api/analyze/suggest-replacements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   autoSort: (payload: {
     packs: { short_name: string; doc_ids: string[]; emojis_by_doc?: Record<string, string[]> }[];

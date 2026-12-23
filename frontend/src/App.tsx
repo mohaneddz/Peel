@@ -707,6 +707,85 @@ export function App() {
     showToast('Swapped stickers!');
   };
 
+  const handlePlaceAdjacent = (anchorId: string, moveId: string) => {
+    if (anchorId === moveId) return;
+    const next = clonePacks(packs);
+    let anchorLoc: { p: LoadedPack; i: number } | null = null;
+    let moveLoc: { p: LoadedPack; i: number } | null = null;
+    for (const p of next) {
+      const ia = p.stickers.findIndex((s) => (s.instance_id || s.doc_id) === anchorId || s.doc_id === anchorId);
+      if (ia !== -1) anchorLoc = { p, i: ia };
+      const im = p.stickers.findIndex((s) => (s.instance_id || s.doc_id) === moveId || s.doc_id === moveId);
+      if (im !== -1) moveLoc = { p, i: im };
+    }
+    if (!anchorLoc || !moveLoc || !anchorLoc.p.is_owned) {
+      showToast('Cannot move into a read-only pack');
+      return;
+    }
+    if (anchorLoc.p.short_name === moveLoc.p.short_name) {
+      const [moved] = anchorLoc.p.stickers.splice(moveLoc.i, 1);
+      const newAnchorIdx = anchorLoc.p.stickers.findIndex(
+        (s) => (s.instance_id || s.doc_id) === anchorId || s.doc_id === anchorId
+      );
+      anchorLoc.p.stickers.splice(newAnchorIdx + 1, 0, moved);
+      commitDraft(next);
+      showToast(`Placed right next to #${newAnchorIdx + 1} (#${newAnchorIdx + 1} & #${newAnchorIdx + 2})!`);
+    } else {
+      if (!moveLoc.p.is_owned) {
+        showToast('Source pack is read-only — use Copy instead');
+        return;
+      }
+      if (anchorLoc.p.stickers.length >= 120) {
+        showToast(`${anchorLoc.p.title} is at 120/120 — use Smart Swap instead!`);
+        return;
+      }
+      const [moved] = moveLoc.p.stickers.splice(moveLoc.i, 1);
+      moved.pack_short_name = anchorLoc.p.short_name;
+      anchorLoc.p.stickers.splice(anchorLoc.i + 1, 0, moved);
+      commitDraft(next);
+      showToast(`Moved into ${anchorLoc.p.title} right next to #${anchorLoc.i + 1}!`);
+    }
+  };
+
+  const handleSmartSwapAdjacent = (anchorId: string, incomingId: string, replacementId: string) => {
+    const next = clonePacks(packs);
+    let anchorPack: LoadedPack | null = null;
+    let sourcePack: LoadedPack | null = null;
+    let incomingIdx = -1;
+    let replIdx = -1;
+
+    for (const p of next) {
+      if (p.stickers.some((s) => s.doc_id === anchorId || s.instance_id === anchorId)) anchorPack = p;
+      const ii = p.stickers.findIndex((s) => s.doc_id === incomingId || s.instance_id === incomingId);
+      if (ii !== -1) {
+        sourcePack = p;
+        incomingIdx = ii;
+      }
+    }
+    if (!anchorPack || !sourcePack || !anchorPack.is_owned || !sourcePack.is_owned) {
+      showToast('Both packs must be owned for Smart Swap');
+      return;
+    }
+    replIdx = anchorPack.stickers.findIndex((s) => s.doc_id === replacementId || s.instance_id === replacementId);
+    if (replIdx === -1 || incomingIdx === -1) return;
+
+    // 1. Remove incoming from sourcePack and replacement from anchorPack
+    const [incomingSt] = sourcePack.stickers.splice(incomingIdx, 1);
+    const [replSt] = anchorPack.stickers.splice(replIdx, 1);
+
+    // 2. Place replacement into sourcePack at incoming's old slot
+    replSt.pack_short_name = sourcePack.short_name;
+    sourcePack.stickers.splice(incomingIdx, 0, replSt);
+
+    // 3. Place incoming into anchorPack directly next to anchor!
+    incomingSt.pack_short_name = anchorPack.short_name;
+    const newAnchorIdx = anchorPack.stickers.findIndex((s) => s.doc_id === anchorId || s.instance_id === anchorId);
+    anchorPack.stickers.splice(newAnchorIdx + 1, 0, incomingSt);
+
+    commitDraft(next);
+    showToast(`Smart Swapped & placed adjacent at #${newAnchorIdx + 1} & #${newAnchorIdx + 2} in ${anchorPack.title}!`);
+  };
+
   const handleMoveToPosition = (key: string, pos1Based: number) => {
     const next = clonePacks(packs);
     for (const p of next) {
@@ -1660,6 +1739,8 @@ export function App() {
               onMoveToPack={(docId, slug) => handleMoveToPack([docId], slug)}
               onMoveToPosition={handleMoveToPosition}
               onSwapWith={handleSwap}
+              onPlaceAdjacent={handlePlaceAdjacent}
+              onSmartSwapAdjacent={handleSmartSwapAdjacent}
               onJumpTo={(docId) => {
                 setInspectedId(docId);
                 const info = stickerLookup.get(docId);
@@ -1915,10 +1996,13 @@ export function App() {
       {showDuplicates && (
         <DuplicatesModal
           allDocIds={allDocIds}
+          packs={packs}
           stickerLookup={stickerLookup}
           analysisMap={analysisMap}
           onClose={() => setShowDuplicates(false)}
           onRemoveSticker={(docId) => handleRemoveStickers([docId])}
+          onPlaceAdjacent={handlePlaceAdjacent}
+          onSmartSwapAdjacent={handleSmartSwapAdjacent}
           onJumpTo={(docId) => {
             setInspectedId(docId);
             const info = stickerLookup.get(docId);

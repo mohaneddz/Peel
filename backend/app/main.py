@@ -35,6 +35,7 @@ from .models import (
     MergePacksRequest,
     PackSummary,
     RenamePackRequest,
+    ReplacementSuggestion,
     RetainDuplicateRequest,
     SessionStringAuthRequest,
     SetCoverFromStickerRequest,
@@ -42,6 +43,7 @@ from .models import (
     SplitPackRequest,
     StickerAnalysis,
     StudioStateResponse,
+    SuggestReplacementsRequest,
     ToggleFavouriteRequest,
     UpdateCollectionRequest,
 )
@@ -376,6 +378,20 @@ async def find_duplicates(req: DuplicatesRequest):
 async def find_similar(req: SimilarRequest):
     try:
         return analysis_service.find_similar(req.target_doc_id, req.candidate_doc_ids, top_k=req.top_k)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/analyze/suggest-replacements", response_model=list[ReplacementSuggestion])
+async def suggest_replacements(req: SuggestReplacementsRequest):
+    try:
+        return analysis_service.suggest_replacements(
+            req.anchor_doc_id,
+            req.incoming_doc_id,
+            req.target_pack_doc_ids,
+            req.source_pack_doc_ids,
+            top_k=req.top_k,
+        )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

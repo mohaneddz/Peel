@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
   FolderInput,
+  Link2,
   Loader2,
   Plus,
   Sparkles,
@@ -10,7 +11,13 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { DuplicateMatch, LoadedPack, StickerAnalysis, StickerItem } from '../types';
+import type {
+  DuplicateMatch,
+  LoadedPack,
+  ReplacementSuggestion,
+  StickerAnalysis,
+  StickerItem,
+} from '../types';
 
 interface InspectorPanelProps {
   sticker: StickerItem;
@@ -25,6 +32,8 @@ interface InspectorPanelProps {
   onMoveToPack: (docId: string, targetPack: string) => void;
   onMoveToPosition: (docId: string, newPos1Based: number) => void;
   onSwapWith: (docIdA: string, docIdB: string) => void;
+  onPlaceAdjacent: (anchorDocId: string, moveDocId: string) => void;
+  onSmartSwapAdjacent: (anchorDocId: string, incomingDocId: string, replacementDocId: string) => void;
   onJumpTo: (docId: string) => void;
   onRemove: (docId: string) => void;
 }
@@ -42,6 +51,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onMoveToPack,
   onMoveToPosition,
   onSwapWith,
+  onPlaceAdjacent,
+  onSmartSwapAdjacent,
   onJumpTo,
   onRemove,
 }) => {
@@ -51,6 +62,29 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [posInput, setPosInput] = useState(String(index + 1));
   const [similar, setSimilar] = useState<DuplicateMatch[]>([]);
   const [loadingSim, setLoadingSim] = useState(false);
+  const [smartSwapTargetId, setSmartSwapTargetId] = useState<string | null>(null);
+  const [replacements, setReplacements] = useState<ReplacementSuggestion[]>([]);
+  const [loadingRepl, setLoadingRepl] = useState(false);
+
+  const openSmartSwap = (incomingDocId: string) => {
+    const incomingInfo = stickerLookup.get(incomingDocId);
+    if (!incomingInfo) return;
+    const srcPack = allPacks.find((p) => p.short_name === incomingInfo.packSlug);
+    if (!srcPack) return;
+    setSmartSwapTargetId(incomingDocId);
+    setLoadingRepl(true);
+    api
+      .suggestReplacements({
+        anchor_doc_id: sticker.doc_id,
+        incoming_doc_id: incomingDocId,
+        target_pack_doc_ids: pack.stickers.map((s) => s.doc_id),
+        source_pack_doc_ids: srcPack.stickers.map((s) => s.doc_id),
+        top_k: 3,
+      })
+      .then(setReplacements)
+      .catch(() => setReplacements([]))
+      .finally(() => setLoadingRepl(false));
+  };
 
   useEffect(() => {
     setEmojiInput(sticker.emojis.join(' '));
@@ -324,10 +358,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {similar.map((m) => {
               const info = stickerLookup.get(m.doc_id);
               if (!info) return null;
+              const isSamePack = info.packSlug === pack.short_name;
+              const alreadyNext = isSamePack && Math.abs(info.index - index) <= 1;
               return (
                 <div
                   key={m.doc_id}
-                  className="group relative rounded-lg border border-zinc-800 bg-zinc-950 overflow-hidden"
+                  className="group relative rounded-lg border border-white/[0.08] bg-[#141418] overflow-hidden"
                 >
                   <button
                     type="button"
@@ -341,21 +377,104 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className="max-w-full max-h-full object-contain"
                     />
                   </button>
-                  <div className="px-1 py-0.5 flex items-center justify-between text-[9px] text-zinc-400 bg-zinc-950">
-                    <span>{Math.round(m.similarity * 100)}%</span>
-                    <button
-                      type="button"
-                      onClick={() => onSwapWith(sticker.doc_id, m.doc_id)}
-                      title="Swap positions with this sticker"
-                      className="text-violet-400 hover:text-violet-200 cursor-pointer"
-                    >
-                      <ArrowLeftRight className="w-2.5 h-2.5" />
-                    </button>
+                  <div className="px-1 py-0.5 flex items-center justify-between text-[9px] text-[#9C9E96] bg-[#0B0B0D]">
+                    <span className="font-mono-code">{Math.round(m.similarity * 100)}%</span>
+                    <div className="flex items-center gap-1">
+                      {isSamePack && !alreadyNext && (
+                        <button
+                          type="button"
+                          onClick={() => onPlaceAdjacent(sticker.doc_id, m.doc_id)}
+                          title={`Place right next to #${index + 1}`}
+                          className="text-[#D7FA79] hover:text-white cursor-pointer"
+                        >
+                          <Link2 className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                      {!isSamePack && pack.is_owned && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            pack.stickers.length < 120
+                              ? onPlaceAdjacent(sticker.doc_id, m.doc_id)
+                              : openSmartSwap(m.doc_id)
+                          }
+                          title={
+                            pack.stickers.length < 120
+                              ? `Move into ${pack.title} next to #${index + 1}`
+                              : `Smart Swap into ${pack.title} (suggests best replacement)`
+                          }
+                          className="text-[#D7FA79] hover:text-white cursor-pointer"
+                        >
+                          <Sparkles className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onSwapWith(sticker.doc_id, m.doc_id)}
+                        title="Direct swap positions"
+                        className="text-sky-300 hover:text-white cursor-pointer"
+                      >
+                        <ArrowLeftRight className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
             })}
           </div>
+
+          {/* Inline Smart Replacement Picker when bringing a sticker into a full 120/120 pack */}
+          {smartSwapTargetId && (
+            <div className="mt-3 p-2.5 rounded-xl bg-[#0B0B0D] border border-[#D7FA79]/40 space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-bold text-[#D7FA79]">Pick Replacement to Send Out</span>
+                <button
+                  type="button"
+                  onClick={() => setSmartSwapTargetId(null)}
+                  className="text-[#8A8C84] hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+              {loadingRepl ? (
+                <div className="py-2 text-center text-[11px] text-[#8A8C84]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin inline mr-1 text-[#D7FA79]" />
+                  Finding standalone replacements...
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {replacements.map((rep) => {
+                    const rInfo = stickerLookup.get(rep.doc_id);
+                    if (!rInfo) return null;
+                    return (
+                      <button
+                        key={rep.doc_id}
+                        type="button"
+                        onClick={() => {
+                          onSmartSwapAdjacent(sticker.doc_id, smartSwapTargetId, rep.doc_id);
+                          setSmartSwapTargetId(null);
+                        }}
+                        className="w-full p-1.5 rounded-lg bg-[#141418] hover:bg-[#D7FA79]/15 border border-white/[0.08] hover:border-[#D7FA79] flex items-center gap-2 text-left cursor-pointer"
+                      >
+                        <img
+                          src={rInfo.sticker.preview_url}
+                          alt=""
+                          className="w-9 h-9 rounded checkerboard p-0.5 object-contain shrink-0"
+                        />
+                        <div className="min-w-0 flex-1 text-[10px]">
+                          <div className="text-white font-semibold">
+                            #{rInfo.index + 1} · Loner {Math.round(rep.independence_score * 100)}% · Fit{' '}
+                            {Math.round(rep.fit_score * 100)}%
+                          </div>
+                          <div className="text-[#8A8C84] truncate">{rep.reason}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </aside>

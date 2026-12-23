@@ -187,6 +187,22 @@ class SimilarRequest(BaseModel):
     top_k: int = Field(default=12, ge=1, le=50)
 
 
+class SuggestReplacementsRequest(BaseModel):
+    anchor_doc_id: str
+    incoming_doc_id: str
+    target_pack_doc_ids: list[str]
+    source_pack_doc_ids: list[str]
+    top_k: int = Field(default=4, ge=1, le=12)
+
+
+class ReplacementSuggestion(BaseModel):
+    doc_id: str
+    independence_score: float
+    fit_score: float
+    combined_score: float
+    reason: str
+
+
 class PackRuleConfig(BaseModel):
     short_name: str
     rule: Literal[

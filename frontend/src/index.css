@@ -10,6 +10,7 @@
   --peel-surface: #121215;
   --peel-card: #16161A;
   --peel-muted: #9C9E96;
+  color-scheme: dark;
 }
 
 @layer base {
@@ -20,6 +21,16 @@
     color: #F4F4F0;
     font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2A2D26 transparent;
+  }
+
+  *:focus-visible {
+    outline: 2px solid rgba(215, 250, 121, 0.7);
+    outline-offset: 2px;
   }
 }
 
@@ -70,18 +81,72 @@
   background-size: 11px 11px;
 }
 
-/* Minimalist dark scrollbars */
+/* Custom Peel Scrollbars (vertical & horizontal) */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 9px;
+  height: 9px;
 }
 ::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(215, 250, 121, 0.14);
+  background: rgba(11, 11, 13, 0.6);
   border-radius: 999px;
 }
+::-webkit-scrollbar-thumb {
+  background: #2A2D26;
+  border-radius: 999px;
+  border: 2px solid #0B0B0D;
+  transition: background-color 150ms ease;
+}
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(215, 250, 121, 0.28);
+  background: #D7FA79;
+}
+::-webkit-scrollbar-thumb:active {
+  background: #E3FF94;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Custom Peel Range Sliders */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background: #232520;
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #D7FA79;
+  border: 2px solid #141512;
+  box-shadow: 0 0 0 1px rgba(215, 250, 121, 0.35);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  background: #E3FF94;
+}
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #D7FA79;
+  border: 2px solid #141512;
+}
+
+/* Custom Dark Select & Checkboxes */
+select {
+  color-scheme: dark;
+}
+select option {
+  background-color: #131317;
+  color: #F4F4F0;
+}
+input[type="checkbox"] {
+  accent-color: #D7FA79;
+  cursor: pointer;
 }
