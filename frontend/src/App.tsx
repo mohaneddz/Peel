@@ -54,6 +54,7 @@ import {
 import { api } from './api';
 import { ApplyModal } from './components/ApplyModal';
 import { AuthScreen } from './components/AuthScreen';
+import { AutoOrganizePage } from './components/AutoOrganizePage';
 import { AutoSortModal } from './components/AutoSortModal';
 import { BoardColumn } from './components/BoardColumn';
 import { DuplicatesPage } from './components/DuplicatesPage';
@@ -76,6 +77,7 @@ import type {
   FilterMode,
   LoadedPack,
   PackSummary,
+  ProposedPack,
   StickerAnalysis,
   StickerItem,
   StudioStateResponse,
@@ -89,7 +91,7 @@ const CLUSTER_COLORS = [
 const LS_PREFS = 'peel_prefs_v2';
 const LS_DRAFT = 'peel_draft_v2';
 
-type NavSection = 'library' | 'board' | 'duplicates' | 'edited' | 'favourites' | 'collection' | 'pack';
+type NavSection = 'library' | 'board' | 'duplicates' | 'organize' | 'edited' | 'favourites' | 'collection' | 'pack';
 
 function clonePacks(packs: LoadedPack[]): LoadedPack[] {
   return packs.map((p) => ({
@@ -952,45 +954,51 @@ export function App() {
       ? 'BOARD'
       : navSection === 'duplicates'
         ? 'INTELLIGENT DEDUPLICATION'
-        : navSection === 'pack'
-          ? activeFocusedPack?.is_owned === false
-            ? 'IMPORTED READ-ONLY PACK'
-            : 'STICKER PACK'
-          : navSection === 'edited'
-            ? 'DRAFT CHANGES'
-            : navSection === 'favourites'
-              ? 'VIRTUAL COLLECTION'
-              : navSection === 'collection'
+        : navSection === 'organize'
+          ? 'AUTO-ORGANIZE & PACK CREATOR'
+          : navSection === 'pack'
+            ? activeFocusedPack?.is_owned === false
+              ? 'IMPORTED READ-ONLY PACK'
+              : 'STICKER PACK'
+            : navSection === 'edited'
+              ? 'DRAFT CHANGES'
+              : navSection === 'favourites'
                 ? 'VIRTUAL COLLECTION'
-                : 'LIBRARY';
+                : navSection === 'collection'
+                  ? 'VIRTUAL COLLECTION'
+                  : 'LIBRARY';
 
   const heroTitle =
     navSection === 'board'
       ? 'STICKER BOARD'
       : navSection === 'duplicates'
         ? 'DUPLICATES & SIMILAR'
-        : navSection === 'edited'
-          ? 'RECENTLY EDITED'
-          : navSection === 'favourites'
-            ? 'FAVOURITES'
-            : navSection === 'collection' && activeCol
-              ? activeCol.name.toUpperCase()
-              : navSection === 'pack' && activeFocusedPack
-                ? activeFocusedPack.title.toUpperCase()
-                : 'ALL STICKERS';
+        : navSection === 'organize'
+          ? 'AUTO-ORGANIZE'
+          : navSection === 'edited'
+            ? 'RECENTLY EDITED'
+            : navSection === 'favourites'
+              ? 'FAVOURITES'
+              : navSection === 'collection' && activeCol
+                ? activeCol.name.toUpperCase()
+                : navSection === 'pack' && activeFocusedPack
+                  ? activeFocusedPack.title.toUpperCase()
+                  : 'ALL STICKERS';
 
   const heroSubtitle =
     navSection === 'board'
       ? `Showing ${visibleLoadedPacks.length} of ${packs.length} packs · Resize, collapse, or scale density below.`
       : navSection === 'duplicates'
         ? `Comparing ${allDocIds.length} visible stickers · Distinguish meme text variations, place adjacent, or smart-swap.`
-        : navSection === 'pack' && activeFocusedPack
-          ? `${activeFocusedPack.stickers.length} / ${activeFocusedPack.capacity} stickers · @${activeFocusedPack.short_name}`
-          : navSection === 'favourites'
-            ? `${studioState.favourites.length} favourited stickers (local only, never alters Telegram packs)`
-            : navSection === 'collection' && activeCol
-              ? `${activeCol.doc_ids.length} stickers in virtual collection (local only)`
-              : `${allDocIds.length} stickers across ${visibleLoadedPacks.length} visible ${visibleLoadedPacks.length === 1 ? 'pack' : 'packs'}${hiddenPackSlugs.length ? ` (${hiddenPackSlugs.length} hidden)` : ''}`;
+        : navSection === 'organize'
+          ? 'Rule-Based, AI Discovery, Natural Language & Hybrid organization with optional free-tier Groq and automatic pack creation.'
+          : navSection === 'pack' && activeFocusedPack
+            ? `${activeFocusedPack.stickers.length} / ${activeFocusedPack.capacity} stickers · @${activeFocusedPack.short_name}`
+            : navSection === 'favourites'
+              ? `${studioState.favourites.length} favourited stickers (local only, never alters Telegram packs)`
+              : navSection === 'collection' && activeCol
+                ? `${activeCol.doc_ids.length} stickers in virtual collection (local only)`
+                : `${allDocIds.length} stickers across ${visibleLoadedPacks.length} visible ${visibleLoadedPacks.length === 1 ? 'pack' : 'packs'}${hiddenPackSlugs.length ? ` (${hiddenPackSlugs.length} hidden)` : ''}`;
 
   return (
     <div className="h-screen w-full bg-[#0B0B0D] text-[#F4F4F0] flex overflow-hidden">
@@ -1106,6 +1114,24 @@ export function App() {
                   {duplicateDocSet.size}
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNavSection('organize')}
+              title="Auto-Organize & Pack Creator"
+              className={`w-full ${
+                sidebarCollapsed ? 'p-2.5 justify-center' : 'px-3 py-2 justify-between'
+              } rounded-xl text-xs font-bold flex items-center transition cursor-pointer ${
+                navSection === 'organize'
+                  ? 'bg-[#D7FA79] text-[#141512] shadow-[0_4px_16px_rgba(215,250,121,0.2)]'
+                  : 'text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Wand2 className="w-4 h-4 shrink-0" />
+                {!sidebarCollapsed && 'AUTO-ORGANIZE'}
+              </span>
             </button>
 
             <button
@@ -1593,8 +1619,8 @@ export function App() {
           </div>
         </div>
 
-        {/* CLEAN SINGLE-ROW SEARCH, FILTER & LAYOUT BAR */}
-        {packs.length > 0 && navSection !== 'duplicates' && (
+        {/* CLEAN SINGLE-ROW SEARCH, FILTER & LAYOUT BAR (hidden on Duplicates & Auto-Organize pages) */}
+        {packs.length > 0 && navSection !== 'duplicates' && navSection !== 'organize' && (
           <div className="px-6 pb-3 space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-3">
               {/* Left: Search + Filter Dropdown */}
@@ -1908,7 +1934,60 @@ export function App() {
               onDragOver={handleDragOver}
               onDragEnd={handleDragEnd}
             >
-              {navSection === 'duplicates' ? (
+              {navSection === 'organize' ? (
+                <AutoOrganizePage
+                  packs={visibleLoadedPacks}
+                  selectedDocIds={selectedIds
+                    .map((k) => stickerLookup.get(k)?.sticker.doc_id)
+                    .filter((x): x is string => Boolean(x))}
+                  stickerLookup={stickerLookup}
+                  analysisMap={analysisMap}
+                  onStageIntoDraft={(proposed: ProposedPack[]) => {
+                    const existingUpdates = proposed.filter((p) => !p.is_new && p.existing_short_name);
+                    if (!existingUpdates.length) {
+                      showToast('No existing packs to stage. Click Create on Telegram for new proposed packs!');
+                      return;
+                    }
+                    const next = clonePacks(packs);
+                    const allById = new Map<string, StickerItem>();
+                    for (const p of packs) {
+                      for (const s of p.stickers) allById.set(s.doc_id, { ...s });
+                    }
+                    for (const pp of existingUpdates) {
+                      const target = next.find((x) => x.short_name === pp.existing_short_name);
+                      if (!target || !target.is_owned) continue;
+                      const staged: StickerItem[] = [];
+                      for (const as of pp.stickers) {
+                        const orig = allById.get(as.doc_id);
+                        if (!orig) continue;
+                        staged.push({
+                          ...orig,
+                          pack_short_name: target.short_name,
+                          is_copy: as.is_copy,
+                          instance_id: as.is_copy
+                            ? `copy:${crypto.randomUUID().slice(0, 8)}:${orig.doc_id}`
+                            : orig.doc_id,
+                        });
+                      }
+                      target.stickers = staged;
+                    }
+                    commitDraft(next);
+                    setNavSection('board');
+                    showToast(`Staged ${existingUpdates.length} pack(s) into your local draft!`);
+                  }}
+                  onPackCreatedLive={(created) => {
+                    setLivePacks((prev) => [...prev, created]);
+                    setPacks((prev) => [...prev, created]);
+                    api.listPacks().then(setAvailablePacks).catch(() => {});
+                  }}
+                  onAnalysisCorrected={(docId, patch) => {
+                    setAnalysisMap((prev) =>
+                      prev[docId] ? { ...prev, [docId]: { ...prev[docId], ...patch } } : prev
+                    );
+                  }}
+                  onToast={showToast}
+                />
+              ) : navSection === 'duplicates' ? (
                 <DuplicatesPage
                   allDocIds={allDocIds}
                   packs={visibleLoadedPacks}

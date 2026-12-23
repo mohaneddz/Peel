@@ -59,6 +59,8 @@ export interface LoadedPack {
 
 export interface StickerAnalysis {
   doc_id: string;
+  analysis_version?: string;
+  embedding_version?: string;
   background_type: 'transparent' | 'white' | 'dark' | 'colored' | 'unknown';
   transparent_ratio: number;
   white_border_ratio: number;
@@ -72,6 +74,13 @@ export interface StickerAnalysis {
   has_text: boolean;
   text_confidence: number;
   detected_text: string;
+  text_languages?: string[];
+  visual_style?: 'photo_meme' | 'anime' | 'manga_bw' | 'illustration' | 'text_card' | 'cursed_absurd' | 'unknown';
+  subject_tags?: string[];
+  emotion?: string;
+  classification_confidence?: number;
+  frame_count_analyzed?: number;
+  user_corrected?: boolean;
   cluster_id?: number | null;
   dhash: string;
   phash: string;
@@ -199,3 +208,114 @@ export type FilterMode =
   | 'no_text'
   | 'duplicates'
   | 'modified';
+
+export type OrganizeMode = 'rule_based' | 'ai_discovery' | 'natural_language' | 'hybrid';
+
+export interface RuleCondition {
+  field:
+    | 'background_type'
+    | 'has_text'
+    | 'visual_style'
+    | 'emotion'
+    | 'subject_tag'
+    | 'text_language'
+    | 'transparent_ratio'
+    | 'white_border_ratio'
+    | 'keyword_contains'
+    | 'emoji_in'
+    | 'source_pack';
+  operator: 'eq' | 'neq' | 'gte' | 'lte' | 'contains' | 'in';
+  value: string | number | boolean | string[];
+  negate: boolean;
+}
+
+export interface OrganizeRule {
+  id: string;
+  name: string;
+  target_pack_short_name?: string | null;
+  priority: number;
+  logic: 'AND' | 'OR';
+  conditions: RuleCondition[];
+  exclude_doc_ids?: string[];
+}
+
+export interface AssignedStickerItem {
+  doc_id: string;
+  source_pack: string;
+  reason: string;
+  confidence: number;
+  is_copy: boolean;
+  locked: boolean;
+}
+
+export interface ProposedPack {
+  pack_id: string;
+  is_new: boolean;
+  existing_short_name?: string | null;
+  title: string;
+  short_name: string;
+  category_summary: string;
+  cover_doc_id?: string | null;
+  overflow_split_from?: string | null;
+  stickers: AssignedStickerItem[];
+}
+
+export interface ReviewQueueItem {
+  doc_id: string;
+  source_pack: string;
+  reason: string;
+  confidence: number;
+  suggested_pack_id?: string | null;
+}
+
+export interface AutoOrganizeResponse {
+  status: 'completed' | 'paused_rate_limit';
+  mode: string;
+  proposed_packs: ProposedPack[];
+  review_queue: ReviewQueueItem[];
+  summary: {
+    total_stickers: number;
+    unchanged: number;
+    moved: number;
+    copied: number;
+    locked: number;
+    review_queue_count: number;
+    new_packs_count: number;
+    existing_packs_touched: number;
+  };
+  warnings: string[];
+  used_groq: boolean;
+  groq_pause_seconds?: number | null;
+  compiled_rules: OrganizeRule[];
+}
+
+export interface OrganizePreset {
+  id: string;
+  name: string;
+  description: string;
+  mode: OrganizeMode;
+  rules: OrganizeRule[];
+  prompt: string;
+  desired_pack_count?: number | null;
+  min_pack_size: number;
+  max_pack_size: number;
+  exclusive: boolean;
+  confidence_threshold: number;
+  naming_prefix: string;
+}
+
+export interface GroqStatus {
+  configured: boolean;
+  masked_key?: string | null;
+  selected_model: string;
+  selected_vision_model: string;
+  token_budget: number;
+  requests_used: number;
+  tokens_used: number;
+  cache_hits: number;
+  estimated_budget_remaining: number;
+  remaining_requests?: number | null;
+  remaining_tokens?: number | null;
+  models: { id: string; owned_by: string; context_window: number; is_vision: boolean }[];
+  last_error?: string | null;
+}

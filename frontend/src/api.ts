@@ -2,12 +2,17 @@ import type {
   ApplyJobStatus,
   ApplyPlanResponse,
   AuthStatusResponse,
+  AutoOrganizeResponse,
   AutoSortResponse,
   AutoSortStrategy,
   BackupSummary,
   DuplicateGroup,
   DuplicateMatch,
+  GroqStatus,
   LoadedPack,
+  OrganizeMode,
+  OrganizePreset,
+  OrganizeRule,
   PackRuleConfig,
   PackSummary,
   ReplacementSuggestion,
@@ -246,4 +251,81 @@ export const api = {
       `/api/backups/${encodeURIComponent(backup_id)}/restore`,
       { method: 'POST' }
     ),
+
+  // Analysis Correction
+  saveAnalysisCorrection: (payload: {
+    doc_id: string;
+    background_type?: string;
+    has_text?: boolean;
+    visual_style?: string;
+    emotion?: string;
+    subject_tags?: string[];
+  }) =>
+    request<StudioStateResponse>('/api/studio/analysis-correction', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Groq Free-Tier Provider
+  groqStatus: () => request<GroqStatus>('/api/groq/status'),
+  groqConfigure: (payload: {
+    api_key?: string;
+    selected_model?: string;
+    selected_vision_model?: string;
+    token_budget?: number;
+  }) =>
+    request<GroqStatus>('/api/groq/configure', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  groqTest: () =>
+    request<{
+      ok: boolean;
+      latency_ms: number;
+      model_count: number;
+      selected_model: string;
+      selected_vision_model: string;
+      models: GroqStatus['models'];
+    }>('/api/groq/test', { method: 'POST' }),
+
+  // Auto-Organize & Presets
+  runAutoOrganize: (payload: {
+    mode: OrganizeMode;
+    packs: {
+      short_name: string;
+      title: string;
+      is_owned: boolean;
+      doc_ids: string[];
+      emojis_by_doc: Record<string, string[]>;
+      keywords_by_doc: Record<string, string[]>;
+    }[];
+    participating_packs: string[];
+    locked_packs: string[];
+    locked_stickers: string[];
+    rules: OrganizeRule[];
+    prompt: string;
+    desired_pack_count?: number | null;
+    min_pack_size: number;
+    max_pack_size: number;
+    exclusive: boolean;
+    similarity_threshold: number;
+    confidence_threshold: number;
+    naming_prefix: string;
+    use_groq: boolean;
+    only_doc_ids?: string[] | null;
+  }) =>
+    request<AutoOrganizeResponse>('/api/organize/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listPresets: () => request<OrganizePreset[]>('/api/organize/presets'),
+  savePreset: (preset: OrganizePreset) =>
+    request<OrganizePreset[]>('/api/organize/presets', {
+      method: 'POST',
+      body: JSON.stringify(preset),
+    }),
+  deletePreset: (presetId: string) =>
+    request<OrganizePreset[]>(`/api/organize/presets/${encodeURIComponent(presetId)}`, {
+      method: 'DELETE',
+    }),
 };

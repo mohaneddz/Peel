@@ -222,7 +222,11 @@ def _eval_rule(
 def _compile_prompt_locally(prompt: str, existing_packs: list[OrganizePackInput]) -> list[OrganizeRule]:
     """Deterministic local NLP compiler so natural-language mode works 100% offline without Groq."""
     rules: list[OrganizeRule] = []
-    clauses = re.split(r"[.;\n]|(?:\band\s+put\b)|(?:\bthen\b)", prompt, flags=re.IGNORECASE)
+    clauses = re.split(
+        r"[.;,\n]|(?:\band\s+(?=put|move|keep|place|anime|manga|white|dark|transparent|arabic|french|cat|dog|animal|funny|wholesome|cursed|zero|no\s+text|with\s+text))|(?:\bthen\b)",
+        prompt,
+        flags=re.IGNORECASE,
+    )
     pack_names = {p.title.lower(): p.short_name for p in existing_packs}
     pack_slugs = {p.short_name.lower(): p.short_name for p in existing_packs}
 
