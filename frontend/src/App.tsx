@@ -17,12 +17,14 @@ import {
   Ban,
   Bookmark,
   Check,
+  ChevronDown,
   Clock,
   Columns3,
   Copy,
   CopyPlus,
   Eye,
   EyeOff,
+  Filter,
   FolderInput,
   History,
   Layers,
@@ -39,6 +41,7 @@ import {
   Search,
   Send,
   Settings2,
+  SlidersHorizontal,
   Smile,
   Square,
   Star,
@@ -172,6 +175,8 @@ export function App() {
   } | null>(null);
   const [showAutoSort, setShowAutoSort] = useState(false);
   const [applyModalTab, setApplyModalTab] = useState<'sync' | 'backups' | null>(null);
+  const [showFilterMenu, setShowFilterMenu] = useState(false);
+  const [showLayoutMenu, setShowLayoutMenu] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -204,11 +209,15 @@ export function App() {
   }, [navSection, sidebarCollapsed, hiddenPackSlugs, boardColWidth, boardInnerCols, filterMode, tileSize, columnWidths, collapsedCols]);
 
   useEffect(() => {
-    if (!packCtxMenu) return;
-    const close = () => setPackCtxMenu(null);
+    if (!packCtxMenu && !showFilterMenu && !showLayoutMenu) return;
+    const close = () => {
+      setPackCtxMenu(null);
+      setShowFilterMenu(false);
+      setShowLayoutMenu(false);
+    };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
-  }, [packCtxMenu]);
+  }, [packCtxMenu, showFilterMenu, showLayoutMenu]);
 
   const hiddenPackSet = useMemo(() => new Set(hiddenPackSlugs), [hiddenPackSlugs]);
   const visibleLoadedPacks = useMemo(
@@ -1584,12 +1593,13 @@ export function App() {
           </div>
         </div>
 
-        {/* SEARCH & FILTER BAR (hidden on Duplicates page which has its own control bar) */}
+        {/* CLEAN SINGLE-ROW SEARCH, FILTER & LAYOUT BAR */}
         {packs.length > 0 && navSection !== 'duplicates' && (
           <div className="px-6 pb-3 space-y-2 shrink-0">
-            <div className="flex items-center justify-between gap-2.5 flex-wrap">
-              <div className="flex items-center gap-2 flex-1 min-w-[260px]">
-                <div className="relative flex-1 min-w-[200px] max-w-md">
+            <div className="flex items-center justify-between gap-3">
+              {/* Left: Search + Filter Dropdown */}
+              <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                <div className="relative flex-1 min-w-[220px] max-w-md">
                   <Search className="w-3.5 h-3.5 text-[#8A8C84] absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     ref={searchInputRef}
@@ -1597,7 +1607,7 @@ export function App() {
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Search stickers, emoji, or text..."
-                    className="w-full pl-9 pr-14 py-2 rounded-xl bg-[#131317] border border-white/[0.09] text-xs text-white placeholder:text-[#7A7C74] focus:outline-none focus:border-[#D7FA79]/70 transition"
+                    className="w-full pl-9 pr-16 py-2 rounded-xl bg-[#131317] border border-white/[0.09] text-xs text-white placeholder:text-[#7A7C74] focus:outline-none focus:border-[#D7FA79]/70 transition"
                   />
                   {searchQuery ? (
                     <button
@@ -1607,99 +1617,185 @@ export function App() {
                       <X className="w-3.5 h-3.5" />
                     </button>
                   ) : (
-                    <kbd className="absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.08] font-mono-code text-[10px] text-[#8A8C84]">
+                    <kbd className="absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.08] font-mono-code text-[10px] text-[#8A8C84] pointer-events-none">
                       Ctrl K
                     </kbd>
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {(
-                    [
-                      ['all', 'All', null],
-                      ['transparent', 'Transparent', <Square key="tr" className="w-3 h-3 border-dashed" />],
-                      ['white', 'White BG', <span key="wh" className="w-2.5 h-2.5 rounded-[2px] bg-[#F2EEE4]" />],
-                      ['has_text', 'Has Text', <Type key="tx" className="w-3 h-3" />],
-                      ['no_text', 'No Text', <Ban key="nt" className="w-3 h-3" />],
-                    ] as [FilterMode, string, React.ReactNode][]
-                  ).map(([mode, label, icon]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setFilterMode(mode)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition cursor-pointer ${
-                        filterMode === mode
-                          ? 'bg-[#D7FA79] border-[#D7FA79] text-[#141512]'
-                          : 'bg-[#131317] border-white/[0.09] text-[#C4C6BC] hover:border-white/[0.2] hover:text-white'
-                      }`}
-                    >
-                      {icon}
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                {/* Filter Dropdown */}
+                <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowFilterMenu((v) => !v);
+                      setShowLayoutMenu(false);
+                    }}
+                    className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                      filterMode !== 'all'
+                        ? 'bg-[#D7FA79] border-[#D7FA79] text-[#141512]'
+                        : 'bg-[#131317] border-white/[0.09] text-[#E2E4DC] hover:border-white/[0.2]'
+                    }`}
+                  >
+                    <Filter className="w-3.5 h-3.5" />
+                    <span>
+                      {
+                        (
+                          {
+                            all: 'Filter: All',
+                            transparent: 'Transparent',
+                            white: 'White BG',
+                            dark: 'Dark BG',
+                            colored: 'Colored BG',
+                            has_text: 'Has Text',
+                            no_text: 'No Text',
+                            duplicates: 'Duplicates',
+                            modified: 'Edited',
+                          } as Record<FilterMode, string>
+                        )[filterMode]
+                      }
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                  </button>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {navSection === 'board' ? (
-                  <div className="flex items-center gap-2">
-                    <div className="flex items-center gap-1 bg-[#131317] px-2 py-1 rounded-xl border border-white/[0.09]">
-                      <span className="text-[10px] text-[#8A8C84] font-semibold mr-0.5">Cols</span>
-                      {[2, 3, 4, 5].map((n) => (
-                        <button
-                          key={n}
-                          type="button"
-                          onClick={() => setBoardInnerCols(n)}
-                          title={`${n} sticker columns inside each pack`}
-                          className={`w-5 h-5 rounded text-[10px] font-bold cursor-pointer ${
-                            boardInnerCols === n
-                              ? 'bg-[#D7FA79] text-[#141512]'
-                              : 'text-[#9C9E96] hover:text-white'
-                          }`}
-                        >
-                          {n}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-1.5 bg-[#131317] px-2.5 py-1 rounded-xl border border-white/[0.09]">
-                      <span className="text-[10px] text-[#8A8C84] font-semibold">Width</span>
+                  {showFilterMenu && (
+                    <div className="absolute left-0 mt-1.5 w-48 z-40 rounded-2xl bg-[#151519]/98 backdrop-blur-xl border border-white/[0.12] shadow-2xl py-1.5 text-xs">
                       {(
                         [
-                          ['S', 184],
-                          ['M', 260],
-                          ['L', 360],
-                        ] as const
-                      ).map(([lbl, w]) => (
+                          ['all', 'All Stickers', null],
+                          ['transparent', 'Transparent BG', <Square key="tr" className="w-3.5 h-3.5" />],
+                          ['white', 'White BG', <span key="wh" className="w-3 h-3 rounded-[2px] bg-[#F2EEE4]" />],
+                          ['dark', 'Dark BG', <span key="dk" className="w-3 h-3 rounded-[2px] bg-zinc-700 border border-white/20" />],
+                          ['colored', 'Colored BG', <span key="cl" className="w-3 h-3 rounded-[2px] bg-purple-500" />],
+                          ['has_text', 'Has Text (OCR)', <Type key="tx" className="w-3.5 h-3.5" />],
+                          ['no_text', 'No Text', <Ban key="nt" className="w-3.5 h-3.5" />],
+                          ['duplicates', 'Duplicates Only', <Copy key="dp" className="w-3.5 h-3.5" />],
+                          ['modified', 'Edited Only', <Clock key="ed" className="w-3.5 h-3.5" />],
+                        ] as [FilterMode, string, React.ReactNode][]
+                      ).map(([mode, label, icon]) => (
                         <button
-                          key={lbl}
+                          key={mode}
                           type="button"
                           onClick={() => {
-                            setBoardColWidth(w);
-                            setColumnWidths({});
+                            setFilterMode(mode);
+                            setShowFilterMenu(false);
                           }}
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                            Math.abs(boardColWidth - w) < 25
-                              ? 'bg-[#D7FA79] text-[#141512]'
-                              : 'text-[#9C9E96] hover:text-white'
+                          className={`w-full px-3 py-1.5 flex items-center justify-between text-left transition cursor-pointer ${
+                            filterMode === mode
+                              ? 'bg-[#D7FA79]/15 text-[#D7FA79] font-bold'
+                              : 'text-[#E2E4DC] hover:bg-white/[0.06]'
                           }`}
                         >
-                          {lbl}
+                          <span className="flex items-center gap-2">
+                            {icon}
+                            {label}
+                          </span>
+                          {filterMode === mode && <Check className="w-3.5 h-3.5" />}
                         </button>
                       ))}
-                      <input
-                        type="range"
-                        min={168}
-                        max={480}
-                        value={boardColWidth}
-                        onChange={(e) => {
-                          setBoardColWidth(Number(e.target.value));
-                          setColumnWidths({});
-                        }}
-                        title="Pack column width"
-                        className="w-16"
-                      />
                     </div>
+                  )}
+                </div>
+
+                {filterMode !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setFilterMode('all')}
+                    className="p-1.5 rounded-lg text-[#8A8C84] hover:text-white hover:bg-white/[0.06] cursor-pointer"
+                    title="Clear filter"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Right: Compact Board Layout Popover / Grid Size + View Switcher */}
+              <div className="flex items-center gap-2 shrink-0">
+                {navSection === 'board' ? (
+                  <div className="relative" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLayoutMenu((v) => !v);
+                        setShowFilterMenu(false);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-[#131317] hover:border-white/[0.2] border border-white/[0.09] text-xs font-semibold text-[#E2E4DC] flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-[#D7FA79]" />
+                      <span>
+                        {boardInnerCols} Cols &middot; {boardColWidth}px
+                      </span>
+                      <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                    </button>
+
+                    {showLayoutMenu && (
+                      <div className="absolute right-0 mt-1.5 w-64 z-40 rounded-2xl bg-[#151519]/98 backdrop-blur-xl border border-white/[0.12] shadow-2xl p-4 space-y-4 text-xs">
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-bold text-[#C4C6BC]">
+                            Stickers per Row (inside each pack)
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {[2, 3, 4, 5].map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() => setBoardInnerCols(n)}
+                                className={`py-1.5 rounded-xl font-bold transition cursor-pointer ${
+                                  boardInnerCols === n
+                                    ? 'bg-[#D7FA79] text-[#141512]'
+                                    : 'bg-white/[0.06] text-[#C4C6BC] hover:text-white'
+                                }`}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-[#C4C6BC]">Pack Column Width</span>
+                            <span className="font-mono-code text-[#D7FA79]">{boardColWidth}px</span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(
+                              [
+                                ['Compact', 188],
+                                ['Normal', 264],
+                                ['Wide', 360],
+                              ] as const
+                            ).map(([lbl, w]) => (
+                              <button
+                                key={lbl}
+                                type="button"
+                                onClick={() => {
+                                  setBoardColWidth(w);
+                                  setColumnWidths({});
+                                }}
+                                className={`py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                                  Math.abs(boardColWidth - w) < 25
+                                    ? 'bg-[#D7FA79] text-[#141512]'
+                                    : 'bg-white/[0.06] text-[#C4C6BC] hover:text-white'
+                                }`}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                          <input
+                            type="range"
+                            min={168}
+                            max={480}
+                            value={boardColWidth}
+                            onChange={(e) => {
+                              setBoardColWidth(Number(e.target.value));
+                              setColumnWidths({});
+                            }}
+                            className="w-full"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <input
@@ -1712,6 +1808,7 @@ export function App() {
                     className="w-20"
                   />
                 )}
+
                 <div className="flex items-center bg-[#131317] p-0.5 rounded-xl border border-white/[0.09]">
                   <button
                     type="button"
@@ -2327,6 +2424,7 @@ export function App() {
       {applyModalTab && (
         <ApplyModal
           packs={packs}
+          livePacks={livePacks}
           removedDocIds={removedDocIds}
           initialTab={applyModalTab}
           onClose={() => setApplyModalTab(null)}
