@@ -10,8 +10,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from dotenv import load_dotenv
 
-from .telegram_service import CACHE_DIR, RUNTIME_SESSIONS_DIR, telegram_manager
+from .telegram_service import BACKEND_DIR, CACHE_DIR, RUNTIME_SESSIONS_DIR, telegram_manager
+
+load_dotenv(BACKEND_DIR / ".env")
 
 GROQ_API_BASE = "https://api.groq.com/openai/v1"
 GROQ_CONFIG_FILE = RUNTIME_SESSIONS_DIR / "groq_config.json"
@@ -60,6 +63,8 @@ class GroqService:
             except Exception:
                 pass
         if not self._api_key and os.environ.get("GROQ_API_KEY"):
+            self._api_key = os.environ["GROQ_API_KEY"].strip()
+        elif os.environ.get("GROQ_API_KEY") and not GROQ_CONFIG_FILE.is_file():
             self._api_key = os.environ["GROQ_API_KEY"].strip()
         if GROQ_CACHE_FILE.is_file():
             try:
