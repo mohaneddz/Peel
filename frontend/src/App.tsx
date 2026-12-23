@@ -21,6 +21,8 @@ import {
   Columns3,
   Copy,
   CopyPlus,
+  Eye,
+  EyeOff,
   FolderInput,
   History,
   Layers,
@@ -28,6 +30,8 @@ import {
   Loader2,
   LogOut,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Redo2,
   RotateCcw,
@@ -49,7 +53,7 @@ import { ApplyModal } from './components/ApplyModal';
 import { AuthScreen } from './components/AuthScreen';
 import { AutoSortModal } from './components/AutoSortModal';
 import { BoardColumn } from './components/BoardColumn';
-import { DuplicatesModal } from './components/DuplicatesModal';
+import { DuplicatesPage } from './components/DuplicatesPage';
 import { FullPreviewModal } from './components/FullPreviewModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { PackActionsModal } from './components/PackActionsModal';
@@ -82,7 +86,7 @@ const CLUSTER_COLORS = [
 const LS_PREFS = 'peel_prefs_v2';
 const LS_DRAFT = 'peel_draft_v2';
 
-type NavSection = 'library' | 'board' | 'edited' | 'favourites' | 'collection' | 'pack';
+type NavSection = 'library' | 'board' | 'duplicates' | 'edited' | 'favourites' | 'collection' | 'pack';
 
 function clonePacks(packs: LoadedPack[]): LoadedPack[] {
   return packs.map((p) => ({
@@ -141,6 +145,9 @@ export function App() {
 
   // Persistent UI & Layout Preferences
   const [navSection, setNavSection] = useState<NavSection>(initialPrefs.navSection || 'library');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(Boolean(initialPrefs.sidebarCollapsed));
+  const [hiddenPackSlugs, setHiddenPackSlugs] = useState<string[]>(initialPrefs.hiddenPackSlugs || []);
+  const [boardColWidth, setBoardColWidth] = useState<number>(initialPrefs.boardColWidth || 256);
   const [focusedPackSlug, setFocusedPackSlug] = useState<string | null>(null);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -156,12 +163,12 @@ export function App() {
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; key: string } | null>(null);
+  const [packCtxMenu, setPackCtxMenu] = useState<{ x: number; y: number; slug: string } | null>(null);
 
   const [packActionTarget, setPackActionTarget] = useState<{
     pack: LoadedPack | null;
     tab?: 'manage' | 'duplicate' | 'merge' | 'split' | 'create' | 'delete';
   } | null>(null);
-  const [showDuplicates, setShowDuplicates] = useState(false);
   const [showAutoSort, setShowAutoSort] = useState(false);
   const [applyModalTab, setApplyModalTab] = useState<'sync' | 'backups' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -178,12 +185,40 @@ export function App() {
     try {
       localStorage.setItem(
         LS_PREFS,
-        JSON.stringify({ navSection: navSection === 'pack' || navSection === 'collection' ? 'library' : navSection, filterMode, tileSize, columnWidths, collapsedCols })
+        JSON.stringify({
+          navSection: navSection === 'pack' || navSection === 'collection' ? 'library' : navSection,
+          sidebarCollapsed,
+          hiddenPackSlugs,
+          boardColWidth,
+          filterMode,
+          tileSize,
+          columnWidths,
+          collapsedCols,
+        })
       );
     } catch {
       // ignore
     }
-  }, [navSection, filterMode, tileSize, columnWidths, collapsedCols]);
+  }, [navSection, sidebarCollapsed, hiddenPackSlugs, boardColWidth, filterMode, tileSize, columnWidths, collapsedCols]);
+
+  useEffect(() => {
+    if (!packCtxMenu) return;
+    const close = () => setPackCtxMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [packCtxMenu]);
+
+  const hiddenPackSet = useMemo(() => new Set(hiddenPackSlugs), [hiddenPackSlugs]);
+  const visibleLoadedPacks = useMemo(
+    () => packs.filter((p) => !hiddenPackSet.has(p.short_name)),
+    [packs, hiddenPackSet]
+  );
+
+  const toggleHidePack = (slug: string) => {
+    setHiddenPackSlugs((prev) =>
+      prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]
+    );
+  };
 
   // Initial auth & studio state check
   useEffect(() => {
@@ -328,10 +363,10 @@ export function App() {
     setRemovedDocIds(next.removed);
   }, [historyFuture, packs, removedDocIds]);
 
-  // Derived lookups
+  // Derived lookups (respecting temporarily hidden packs for views)
   const allDocIds = useMemo(
-    () => Array.from(new Set(packs.flatMap((p) => p.stickers.map((s) => s.doc_id)))),
-    [packs]
+    () => Array.from(new Set(visibleLoadedPacks.flatMap((p) => p.stickers.map((s) => s.doc_id)))),
+    [visibleLoadedPacks]
   );
 
   const favSet = useMemo(() => new Set(studioState.favourites), [studioState.favourites]);
@@ -435,7 +470,7 @@ export function App() {
     const sourcePacks =
       navSection === 'pack' && focusedPackSlug
         ? packs.filter((p) => p.short_name === focusedPackSlug)
-        : packs;
+        : visibleLoadedPacks;
     const out: { sticker: StickerItem; packTitle: string; index: number }[] = [];
     for (const p of sourcePacks) {
       p.stickers.forEach((s, idx) => {
@@ -445,7 +480,7 @@ export function App() {
       });
     }
     return out;
-  }, [packs, navSection, focusedPackSlug, matchesFilter]);
+  }, [packs, visibleLoadedPacks, navSection, focusedPackSlug, matchesFilter]);
 
   // Operations
   const handleMoveToPack = useCallback(
@@ -904,251 +939,378 @@ export function App() {
   const heroEyebrow =
     navSection === 'board'
       ? 'BOARD'
-      : navSection === 'pack'
-        ? activeFocusedPack?.is_owned === false
-          ? 'IMPORTED READ-ONLY PACK'
-          : 'STICKER PACK'
-        : navSection === 'edited'
-          ? 'DRAFT CHANGES'
-          : navSection === 'favourites'
-            ? 'VIRTUAL COLLECTION'
-            : navSection === 'collection'
+      : navSection === 'duplicates'
+        ? 'INTELLIGENT DEDUPLICATION'
+        : navSection === 'pack'
+          ? activeFocusedPack?.is_owned === false
+            ? 'IMPORTED READ-ONLY PACK'
+            : 'STICKER PACK'
+          : navSection === 'edited'
+            ? 'DRAFT CHANGES'
+            : navSection === 'favourites'
               ? 'VIRTUAL COLLECTION'
-              : 'LIBRARY';
+              : navSection === 'collection'
+                ? 'VIRTUAL COLLECTION'
+                : 'LIBRARY';
 
   const heroTitle =
     navSection === 'board'
       ? 'STICKER BOARD'
-      : navSection === 'edited'
-        ? 'RECENTLY EDITED'
-        : navSection === 'favourites'
-          ? 'FAVOURITES'
-          : navSection === 'collection' && activeCol
-            ? activeCol.name.toUpperCase()
-            : navSection === 'pack' && activeFocusedPack
-              ? activeFocusedPack.title.toUpperCase()
-              : 'ALL STICKERS';
+      : navSection === 'duplicates'
+        ? 'DUPLICATES & SIMILAR'
+        : navSection === 'edited'
+          ? 'RECENTLY EDITED'
+          : navSection === 'favourites'
+            ? 'FAVOURITES'
+            : navSection === 'collection' && activeCol
+              ? activeCol.name.toUpperCase()
+              : navSection === 'pack' && activeFocusedPack
+                ? activeFocusedPack.title.toUpperCase()
+                : 'ALL STICKERS';
 
   const heroSubtitle =
     navSection === 'board'
-      ? 'Drag, swap, resize, collapse and curate across your Telegram sticker packs.'
-      : navSection === 'pack' && activeFocusedPack
-        ? `${activeFocusedPack.stickers.length} / ${activeFocusedPack.capacity} stickers · @${activeFocusedPack.short_name}`
-        : navSection === 'favourites'
-          ? `${studioState.favourites.length} favourited stickers (local only — never alters Telegram packs)`
-          : navSection === 'collection' && activeCol
-            ? `${activeCol.doc_ids.length} stickers in virtual collection (local only)`
-            : `${allDocIds.length} stickers across ${packs.length} loaded ${packs.length === 1 ? 'pack' : 'packs'}`;
+      ? `Showing ${visibleLoadedPacks.length} of ${packs.length} packs · Resize, collapse, or scale density below.`
+      : navSection === 'duplicates'
+        ? `Comparing ${allDocIds.length} visible stickers · Distinguish meme text variations, place adjacent, or smart-swap.`
+        : navSection === 'pack' && activeFocusedPack
+          ? `${activeFocusedPack.stickers.length} / ${activeFocusedPack.capacity} stickers · @${activeFocusedPack.short_name}`
+          : navSection === 'favourites'
+            ? `${studioState.favourites.length} favourited stickers (local only — never alters Telegram packs)`
+            : navSection === 'collection' && activeCol
+              ? `${activeCol.doc_ids.length} stickers in virtual collection (local only)`
+              : `${allDocIds.length} stickers across ${visibleLoadedPacks.length} visible ${visibleLoadedPacks.length === 1 ? 'pack' : 'packs'}${hiddenPackSlugs.length ? ` (${hiddenPackSlugs.length} hidden)` : ''}`;
 
   return (
     <div className="h-screen w-full bg-[#0B0B0D] text-[#F4F4F0] flex overflow-hidden">
-      {/* LEFT PEEL SIDEBAR */}
-      <aside className="w-[248px] shrink-0 bg-[#0D0D10] border-r border-white/[0.07] flex flex-col justify-between overflow-hidden">
-        <div className="flex flex-col min-h-0 flex-1 overflow-y-auto">
-          <div className="px-4 pt-5 pb-4 shrink-0">
-            <PeelLogo compact />
+      {/* LEFT PEEL SIDEBAR (Collapsible!) */}
+      <aside
+        className={`${
+          sidebarCollapsed ? 'w-[68px]' : 'w-[248px]'
+        } shrink-0 bg-[#0D0D10] border-r border-white/[0.07] flex flex-col justify-between overflow-hidden transition-all duration-200`}
+      >
+        <div className="flex flex-col min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+          <div
+            className={`${
+              sidebarCollapsed ? 'px-2 pt-4 pb-3 flex flex-col items-center gap-2' : 'px-4 pt-5 pb-4 flex items-center justify-between'
+            } shrink-0`}
+          >
+            {sidebarCollapsed ? (
+              <img src="/favicon.svg" alt="peel." className="w-9 h-9" />
+            ) : (
+              <PeelLogo compact />
+            )}
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="p-1.5 rounded-lg text-[#8A8C84] hover:text-[#D7FA79] hover:bg-white/[0.06] transition cursor-pointer shrink-0"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
           </div>
 
           {/* LIBRARY NAV */}
-          <div className="px-3 space-y-1 shrink-0">
-            <div className="px-2.5 pb-1 text-[10px] font-mono-code font-semibold tracking-[0.16em] text-[#7A7C74] uppercase">
-              Library
-            </div>
+          <div className={`${sidebarCollapsed ? 'px-2' : 'px-3'} space-y-1 shrink-0`}>
+            {!sidebarCollapsed && (
+              <div className="px-2.5 pb-1 text-[10px] font-mono-code font-semibold tracking-[0.16em] text-[#7A7C74] uppercase">
+                Library
+              </div>
+            )}
 
             <button
               type="button"
               onClick={() => setNavSection('library')}
-              className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between transition cursor-pointer ${
+              title="All Stickers"
+              className={`w-full ${
+                sidebarCollapsed ? 'p-2.5 justify-center' : 'px-3 py-2 justify-between'
+              } rounded-xl text-xs font-bold flex items-center transition cursor-pointer ${
                 navSection === 'library'
                   ? 'bg-[#D7FA79] text-[#141512] shadow-[0_4px_16px_rgba(215,250,121,0.2)]'
                   : 'text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white'
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <LayoutGrid className="w-4 h-4" /> ALL STICKERS
+                <LayoutGrid className="w-4 h-4 shrink-0" />
+                {!sidebarCollapsed && 'ALL STICKERS'}
               </span>
-              <span className="font-mono-code text-[11px] tabular-nums">{allDocIds.length}</span>
+              {!sidebarCollapsed && (
+                <span className="font-mono-code text-[11px] tabular-nums">{allDocIds.length}</span>
+              )}
             </button>
 
             <button
               type="button"
               onClick={() => setNavSection('board')}
-              className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between transition cursor-pointer ${
+              title="Sticker Board"
+              className={`w-full ${
+                sidebarCollapsed ? 'p-2.5 justify-center' : 'px-3 py-2 justify-between'
+              } rounded-xl text-xs font-bold flex items-center transition cursor-pointer ${
                 navSection === 'board'
                   ? 'bg-[#D7FA79] text-[#141512] shadow-[0_4px_16px_rgba(215,250,121,0.2)]'
                   : 'text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white'
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <Columns3 className="w-4 h-4" /> STICKER BOARD
+                <Columns3 className="w-4 h-4 shrink-0" />
+                {!sidebarCollapsed && 'STICKER BOARD'}
               </span>
-              <span className="font-mono-code text-[11px] tabular-nums">{packs.length}</span>
+              {!sidebarCollapsed && (
+                <span className="font-mono-code text-[11px] tabular-nums">
+                  {visibleLoadedPacks.length}
+                </span>
+              )}
             </button>
 
             <button
               type="button"
-              onClick={() => setShowDuplicates(true)}
-              className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white flex items-center justify-between transition cursor-pointer"
+              onClick={() => setNavSection('duplicates')}
+              title="Duplicates & Similar"
+              className={`w-full ${
+                sidebarCollapsed ? 'p-2.5 justify-center' : 'px-3 py-2 justify-between'
+              } rounded-xl text-xs font-bold flex items-center transition cursor-pointer ${
+                navSection === 'duplicates'
+                  ? 'bg-[#D7FA79] text-[#141512] shadow-[0_4px_16px_rgba(215,250,121,0.2)]'
+                  : 'text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white'
+              }`}
             >
               <span className="flex items-center gap-2.5">
-                <Copy className="w-4 h-4" /> DUPLICATES
+                <Copy className="w-4 h-4 shrink-0" />
+                {!sidebarCollapsed && 'DUPLICATES'}
               </span>
-              <span
-                className={`font-mono-code text-[10px] px-1.5 py-0.5 rounded-full tabular-nums ${
-                  duplicateDocSet.size > 0 ? 'bg-white/[0.1] text-[#D7FA79]' : 'text-[#7A7C74]'
-                }`}
-              >
-                {duplicateDocSet.size}
-              </span>
+              {!sidebarCollapsed && (
+                <span
+                  className={`font-mono-code text-[10px] px-1.5 py-0.5 rounded-full tabular-nums ${
+                    navSection === 'duplicates'
+                      ? 'bg-[#141512]/15 text-[#141512]'
+                      : duplicateDocSet.size > 0
+                        ? 'bg-white/[0.1] text-[#D7FA79]'
+                        : 'text-[#7A7C74]'
+                  }`}
+                >
+                  {duplicateDocSet.size}
+                </span>
+              )}
             </button>
 
             <button
               type="button"
               onClick={() => setNavSection('edited')}
-              className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between transition cursor-pointer ${
+              title="Recently Edited"
+              className={`w-full ${
+                sidebarCollapsed ? 'p-2.5 justify-center' : 'px-3 py-2 justify-between'
+              } rounded-xl text-xs font-semibold flex items-center transition cursor-pointer ${
                 navSection === 'edited'
                   ? 'bg-[#D7FA79] text-[#141512]'
                   : 'text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white'
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <Clock className="w-4 h-4" /> RECENTLY EDITED
+                <Clock className="w-4 h-4 shrink-0" />
+                {!sidebarCollapsed && 'RECENTLY EDITED'}
               </span>
-              <span className="font-mono-code text-[11px] tabular-nums">{pendingChangeCount}</span>
+              {!sidebarCollapsed && (
+                <span className="font-mono-code text-[11px] tabular-nums">{pendingChangeCount}</span>
+              )}
             </button>
 
             <button
               type="button"
               onClick={() => setNavSection('favourites')}
-              className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between transition cursor-pointer ${
+              title="Favourites"
+              className={`w-full ${
+                sidebarCollapsed ? 'p-2.5 justify-center' : 'px-3 py-2 justify-between'
+              } rounded-xl text-xs font-semibold flex items-center transition cursor-pointer ${
                 navSection === 'favourites'
                   ? 'bg-[#D7FA79] text-[#141512]'
                   : 'text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white'
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <Star className="w-4 h-4" /> FAVOURITES
+                <Star className="w-4 h-4 shrink-0" />
+                {!sidebarCollapsed && 'FAVOURITES'}
               </span>
-              <span className="font-mono-code text-[11px] tabular-nums">
-                {studioState.favourites.length}
-              </span>
+              {!sidebarCollapsed && (
+                <span className="font-mono-code text-[11px] tabular-nums">
+                  {studioState.favourites.length}
+                </span>
+              )}
             </button>
           </div>
 
-          <div className="mx-4 my-3 h-px bg-white/[0.07] shrink-0" />
+          {!sidebarCollapsed && (
+            <>
+              <div className="mx-4 my-3 h-px bg-white/[0.07] shrink-0" />
 
-          {/* VIRTUAL COLLECTIONS */}
-          <div className="px-3 shrink-0">
-            <div className="px-2 pb-1.5 flex items-center justify-between">
-              <span className="text-[10px] font-mono-code font-bold tracking-[0.16em] text-[#9C9E96] uppercase">
-                Collections
-              </span>
-              <button
-                type="button"
-                onClick={() => setCreatingCol((v) => !v)}
-                title="Create virtual collection (local only)"
-                className="p-1 rounded-md text-[#9C9E96] hover:text-[#D7FA79] hover:bg-white/[0.06] cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
+              {/* VIRTUAL COLLECTIONS */}
+              <div className="px-3 shrink-0">
+                <div className="px-2 pb-1.5 flex items-center justify-between">
+                  <span className="text-[10px] font-mono-code font-bold tracking-[0.16em] text-[#9C9E96] uppercase">
+                    Collections
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCreatingCol((v) => !v)}
+                    title="Create virtual collection (local only)"
+                    className="p-1 rounded-md text-[#9C9E96] hover:text-[#D7FA79] hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
 
-            {creatingCol && (
-              <form onSubmit={handleCreateCollection} className="px-1 mb-2 flex gap-1">
-                <input
-                  type="text"
-                  autoFocus
-                  value={newCollectionName}
-                  onChange={(e) => setNewCollectionName(e.target.value)}
-                  placeholder="Collection name..."
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-[#0B0B0D] border border-white/[0.12] text-xs text-white focus:outline-none focus:border-[#D7FA79]"
-                />
-                <button
-                  type="submit"
-                  className="px-2 py-1 rounded-lg bg-[#D7FA79] text-[#141512] text-xs font-bold cursor-pointer"
-                >
-                  Add
-                </button>
-              </form>
+                {creatingCol && (
+                  <form onSubmit={handleCreateCollection} className="px-1 mb-2 flex gap-1">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={newCollectionName}
+                      onChange={(e) => setNewCollectionName(e.target.value)}
+                      placeholder="Collection name..."
+                      className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-[#0B0B0D] border border-white/[0.12] text-xs text-white focus:outline-none focus:border-[#D7FA79]"
+                    />
+                    <button
+                      type="submit"
+                      className="px-2 py-1 rounded-lg bg-[#D7FA79] text-[#141512] text-xs font-bold cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  </form>
+                )}
+
+                <div className="space-y-0.5">
+                  {studioState.collections.map((col) => {
+                    const active = navSection === 'collection' && activeCollectionId === col.id;
+                    return (
+                      <div
+                        key={col.id}
+                        className={`group flex items-center rounded-xl transition ${
+                          active ? 'bg-white/[0.09]' : 'hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveCollectionId(col.id);
+                            setNavSection('collection');
+                          }}
+                          className="flex-1 px-2.5 py-1.5 text-left text-xs font-medium flex items-center gap-2 min-w-0 cursor-pointer"
+                        >
+                          <Bookmark className="w-3.5 h-3.5 shrink-0" style={{ color: col.color }} />
+                          <span className="truncate text-[#E2E4DC]">{col.name}</span>
+                          <span className="ml-auto font-mono-code text-[10px] text-[#7A7C74]">
+                            {col.doc_ids.length}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const updated = await api.deleteCollection(col.id);
+                            setStudioState(updated);
+                            if (activeCollectionId === col.id) setNavSection('library');
+                          }}
+                          className="p-1 mr-1 text-[#7A7C74] hover:text-rose-400 opacity-0 group-hover:opacity-100 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className={`${sidebarCollapsed ? 'mx-2' : 'mx-4'} my-3 h-px bg-white/[0.07] shrink-0`} />
+
+          {/* YOUR PACKS LIST (Right-click or click eye to hide/unhide!) */}
+          <div className={`${sidebarCollapsed ? 'px-2' : 'px-3'} flex-1 flex flex-col`}>
+            {!sidebarCollapsed && (
+              <div className="px-2 pb-2 flex items-center justify-between">
+                <span className="text-[10px] font-mono-code font-bold tracking-[0.16em] text-[#F4F4F0] uppercase">
+                  Your Packs
+                </span>
+                <div className="flex items-center gap-1">
+                  {hiddenPackSlugs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setHiddenPackSlugs([])}
+                      title="Show all hidden packs"
+                      className="px-1.5 py-0.5 rounded-md bg-[#D7FA79]/15 text-[10px] font-bold text-[#D7FA79] hover:bg-[#D7FA79]/25 cursor-pointer"
+                    >
+                      Show {hiddenPackSlugs.length}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPackActionTarget({ pack: null, tab: 'create' })}
+                    title="Create a new Telegram sticker pack"
+                    className="px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[10px] font-bold text-[#C4C6BC] hover:text-white cursor-pointer"
+                  >
+                    New
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPackSelector(true)}
+                    title="Load / Import Telegram packs"
+                    className="w-6 h-6 rounded-lg bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] flex items-center justify-center transition cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4 stroke-[2.8]" />
+                  </button>
+                </div>
+              </div>
             )}
 
-            <div className="space-y-0.5">
-              {studioState.collections.map((col) => {
-                const active = navSection === 'collection' && activeCollectionId === col.id;
-                return (
-                  <div
-                    key={col.id}
-                    className={`group flex items-center rounded-xl transition ${
-                      active ? 'bg-white/[0.09]' : 'hover:bg-white/[0.04]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveCollectionId(col.id);
-                        setNavSection('collection');
-                      }}
-                      className="flex-1 px-2.5 py-1.5 text-left text-xs font-medium flex items-center gap-2 min-w-0 cursor-pointer"
-                    >
-                      <Bookmark className="w-3.5 h-3.5 shrink-0" style={{ color: col.color }} />
-                      <span className="truncate text-[#E2E4DC]">{col.name}</span>
-                      <span className="ml-auto font-mono-code text-[10px] text-[#7A7C74]">
-                        {col.doc_ids.length}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const updated = await api.deleteCollection(col.id);
-                        setStudioState(updated);
-                        if (activeCollectionId === col.id) setNavSection('library');
-                      }}
-                      className="p-1 mr-1 text-[#7A7C74] hover:text-rose-400 opacity-0 group-hover:opacity-100 cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="mx-4 my-3 h-px bg-white/[0.07] shrink-0" />
-
-          {/* YOUR PACKS LIST */}
-          <div className="px-3 flex-1 flex flex-col">
-            <div className="px-2 pb-2 flex items-center justify-between">
-              <span className="text-[10px] font-mono-code font-bold tracking-[0.16em] text-[#F4F4F0] uppercase">
-                Your Packs
-              </span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setPackActionTarget({ pack: null, tab: 'create' })}
-                  title="Create a new Telegram sticker pack"
-                  className="px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[10px] font-bold text-[#C4C6BC] hover:text-white cursor-pointer"
-                >
-                  New
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPackSelector(true)}
-                  title="Load / Import Telegram packs"
-                  className="w-6 h-6 rounded-lg bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] flex items-center justify-center transition cursor-pointer"
-                >
-                  <Plus className="w-4 h-4 stroke-[2.8]" />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1 pr-1 pb-2">
+            <div className="space-y-1 pr-0.5 pb-2">
               {packs.map((p) => {
                 const isActive = navSection === 'pack' && focusedPackSlug === p.short_name;
+                const isHidden = hiddenPackSet.has(p.short_name);
                 const pct = Math.min(100, Math.round((p.stickers.length / p.capacity) * 100));
+
+                if (sidebarCollapsed) {
+                  return (
+                    <button
+                      key={p.short_name}
+                      type="button"
+                      onClick={() => {
+                        setFocusedPackSlug(p.short_name);
+                        setNavSection('pack');
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setPackCtxMenu({ x: e.clientX, y: e.clientY, slug: p.short_name });
+                      }}
+                      title={`${p.title} (${p.stickers.length}/${p.capacity})${isHidden ? ' · Hidden' : ''} — Right-click to hide/manage`}
+                      className={`w-full p-1.5 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                        isHidden ? 'opacity-35 grayscale' : ''
+                      } ${
+                        isActive
+                          ? 'bg-white/[0.1] border-[#D7FA79]/60'
+                          : 'border-transparent hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <img
+                        src={p.icon_url || `/api/packs/${p.short_name}/icon`}
+                        alt={p.title}
+                        className="w-8 h-8 object-contain sticker-cutout"
+                      />
+                    </button>
+                  );
+                }
+
                 return (
                   <div
                     key={p.short_name}
-                    className={`group rounded-xl border transition flex items-center gap-1 pr-1 ${
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setPackCtxMenu({ x: e.clientX, y: e.clientY, slug: p.short_name });
+                    }}
+                    className={`group rounded-xl border transition flex items-center gap-0.5 pr-1 ${
+                      isHidden ? 'opacity-45' : ''
+                    } ${
                       isActive
                         ? 'bg-white/[0.08] border-[#D7FA79]/40'
                         : 'bg-transparent border-transparent hover:bg-white/[0.04]'
@@ -1166,11 +1328,15 @@ export function App() {
                         src={p.icon_url || `/api/packs/${p.short_name}/icon`}
                         alt=""
                         loading="lazy"
-                        className="w-9 h-9 object-contain sticker-cutout shrink-0"
+                        className={`w-9 h-9 object-contain sticker-cutout shrink-0 ${
+                          isHidden ? 'grayscale' : ''
+                        }`}
                       />
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-semibold text-[#F4F4F0] truncate flex items-center gap-1">
-                          <span className="truncate">{p.title}</span>
+                          <span className={`truncate ${isHidden ? 'line-through text-[#8A8C84]' : ''}`}>
+                            {p.title}
+                          </span>
                           {!p.is_owned && (
                             <span className="text-[8px] font-mono-code px-1 rounded bg-white/10 text-[#9C9E96]">
                               RO
@@ -1190,9 +1356,21 @@ export function App() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => toggleHidePack(p.short_name)}
+                      title={isHidden ? 'Unhide pack from views' : 'Temporarily hide pack from views'}
+                      className={`p-1 rounded-lg transition cursor-pointer ${
+                        isHidden
+                          ? 'text-[#D7FA79] opacity-100'
+                          : 'text-[#7A7C74] hover:text-[#D7FA79] opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      {isHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setPackActionTarget({ pack: p, tab: 'manage' })}
                       title="Pack actions (rename, cover, export, merge, split, delete)"
-                      className="p-1.5 rounded-lg text-[#7A7C74] hover:text-[#D7FA79] hover:bg-white/[0.06] opacity-0 group-hover:opacity-100 transition cursor-pointer"
+                      className="p-1 rounded-lg text-[#7A7C74] hover:text-[#D7FA79] hover:bg-white/[0.06] opacity-0 group-hover:opacity-100 transition cursor-pointer"
                     >
                       <MoreHorizontal className="w-3.5 h-3.5" />
                     </button>
@@ -1203,7 +1381,7 @@ export function App() {
           </div>
         </div>
 
-        <PeelCornerPeek />
+        {!sidebarCollapsed && <PeelCornerPeek />}
       </aside>
 
       {/* MAIN CANVAS */}
@@ -1404,8 +1582,8 @@ export function App() {
           </div>
         </div>
 
-        {/* SEARCH & FILTER BAR */}
-        {packs.length > 0 && (
+        {/* SEARCH & FILTER BAR (hidden on Duplicates page which has its own control bar) */}
+        {packs.length > 0 && navSection !== 'duplicates' && (
           <div className="px-6 pb-3 space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-center gap-2 flex-1 min-w-[260px]">
@@ -1461,7 +1639,46 @@ export function App() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {navSection !== 'board' && (
+                {navSection === 'board' ? (
+                  <div className="flex items-center gap-1.5 bg-[#131317] px-2.5 py-1 rounded-xl border border-white/[0.09]">
+                    <span className="text-[10px] text-[#8A8C84] font-semibold">Board</span>
+                    {(
+                      [
+                        ['S', 184],
+                        ['M', 248],
+                        ['L', 316],
+                      ] as const
+                    ).map(([lbl, w]) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        onClick={() => {
+                          setBoardColWidth(w);
+                          setColumnWidths({});
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                          Math.abs(boardColWidth - w) < 20
+                            ? 'bg-[#D7FA79] text-[#141512]'
+                            : 'text-[#9C9E96] hover:text-white'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                    <input
+                      type="range"
+                      min={168}
+                      max={360}
+                      value={boardColWidth}
+                      onChange={(e) => {
+                        setBoardColWidth(Number(e.target.value));
+                        setColumnWidths({});
+                      }}
+                      title="Board column width (smaller shows more packs!)"
+                      className="w-16"
+                    />
+                  </div>
+                ) : (
                   <input
                     type="range"
                     min={84}
@@ -1469,7 +1686,7 @@ export function App() {
                     value={tileSize}
                     onChange={(e) => setTileSize(Number(e.target.value))}
                     title="Sticker density"
-                    className="w-20 accent-[#D7FA79]"
+                    className="w-20"
                   />
                 )}
                 <div className="flex items-center bg-[#131317] p-0.5 rounded-xl border border-white/[0.09]">
@@ -1571,14 +1788,40 @@ export function App() {
               onDragOver={handleDragOver}
               onDragEnd={handleDragEnd}
             >
-              {navSection === 'board' ? (
-                <main className="flex-1 overflow-x-auto overflow-y-hidden px-6 pb-20 pt-1 flex gap-4 min-w-0">
-                  {packs.map((pack, colIdx) => {
+              {navSection === 'duplicates' ? (
+                <DuplicatesPage
+                  allDocIds={allDocIds}
+                  packs={visibleLoadedPacks}
+                  stickerLookup={stickerLookup}
+                  analysisMap={analysisMap}
+                  onRemoveSticker={(docId) => handleRemoveStickers([docId])}
+                  onPlaceAdjacent={handlePlaceAdjacent}
+                  onSmartSwapAdjacent={handleSmartSwapAdjacent}
+                  onJumpTo={(docId) => {
+                    setInspectedId(docId);
+                    const info = stickerLookup.get(docId);
+                    if (info) {
+                      setFocusedPackSlug(info.packSlug);
+                      setNavSection('pack');
+                    }
+                  }}
+                  onGroupsUpdated={setDupGroups}
+                  onRetainPair={async (ids, retained) => {
+                    const updated = await api.setRetainedDuplicate(ids, retained);
+                    setStudioState(updated);
+                    showToast(
+                      retained ? 'Remembered as intentional duplicate' : 'Removed from retained list'
+                    );
+                  }}
+                />
+              ) : navSection === 'board' ? (
+                <main className="flex-1 overflow-x-auto overflow-y-hidden px-6 pb-20 pt-1 flex gap-3.5 min-w-0">
+                  {visibleLoadedPacks.map((pack, colIdx) => {
                     const filteredStickers = pack.stickers.filter((s) =>
                       matchesFilter(s, pack.title)
                     );
-                    const colWidth = columnWidths[pack.short_name] || 268;
-                    const gridCols = colWidth >= 380 ? 'grid-cols-3' : 'grid-cols-2';
+                    const colWidth = columnWidths[pack.short_name] || boardColWidth;
+                    const gridCols = colWidth >= 340 ? 'grid-cols-3' : 'grid-cols-2';
                     return (
                       <BoardColumn
                         key={pack.short_name}
@@ -1606,7 +1849,7 @@ export function App() {
                           items={filteredStickers.map((s) => s.instance_id || s.doc_id)}
                           strategy={rectSortingStrategy}
                         >
-                          <div className={`grid ${gridCols} gap-2`}>
+                          <div className={`grid ${gridCols} gap-1.5`}>
                             {filteredStickers.map((sticker) => {
                               const key = sticker.instance_id || sticker.doc_id;
                               const realIndex = pack.stickers.findIndex(
@@ -1992,35 +2235,61 @@ export function App() {
         />
       )}
 
-      {/* Duplicates & Side-by-Side Diff Modal */}
-      {showDuplicates && (
-        <DuplicatesModal
-          allDocIds={allDocIds}
-          packs={packs}
-          stickerLookup={stickerLookup}
-          analysisMap={analysisMap}
-          onClose={() => setShowDuplicates(false)}
-          onRemoveSticker={(docId) => handleRemoveStickers([docId])}
-          onPlaceAdjacent={handlePlaceAdjacent}
-          onSmartSwapAdjacent={handleSmartSwapAdjacent}
-          onJumpTo={(docId) => {
-            setInspectedId(docId);
-            const info = stickerLookup.get(docId);
-            if (info && navSection === 'pack') setFocusedPackSlug(info.packSlug);
-          }}
-          onGroupsUpdated={setDupGroups}
-          onRetainPair={async (ids, retained) => {
-            const updated = await api.setRetainedDuplicate(ids, retained);
-            setStudioState(updated);
-            showToast(retained ? 'Remembered as intentional duplicate' : 'Removed from retained list');
-          }}
-        />
-      )}
+      {/* Sidebar Pack Right-Click Context Menu */}
+      {packCtxMenu && (() => {
+        const targetP = packs.find((p) => p.short_name === packCtxMenu.slug);
+        if (!targetP) return null;
+        const isH = hiddenPackSet.has(targetP.short_name);
+        return (
+          <div
+            style={{
+              left: Math.min(packCtxMenu.x, window.innerWidth - 210),
+              top: Math.min(packCtxMenu.y, window.innerHeight - 180),
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 w-48 rounded-2xl bg-[#151519]/98 backdrop-blur-xl border border-white/[0.12] shadow-2xl py-1.5 text-xs text-[#E2E4DC]"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                toggleHidePack(targetP.short_name);
+                setPackCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 hover:bg-white/[0.07] flex items-center gap-2 text-left cursor-pointer"
+            >
+              {isH ? <Eye className="w-3.5 h-3.5 text-[#D7FA79]" /> : <EyeOff className="w-3.5 h-3.5 text-[#D7FA79]" />}
+              {isH ? 'Unhide in Views' : 'Hide from Views'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPackActionTarget({ pack: targetP, tab: 'manage' });
+                setPackCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 hover:bg-white/[0.07] flex items-center gap-2 text-left cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-[#C4C6BC]" />
+              Pack Settings &amp; Cover
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleRefreshSinglePack(targetP.short_name);
+                setPackCtxMenu(null);
+              }}
+              className="w-full px-3 py-1.5 hover:bg-white/[0.07] flex items-center gap-2 text-left cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#C4C6BC]" />
+              Refresh Pack
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Auto-Sort Modal */}
       {showAutoSort && (
         <AutoSortModal
-          packs={packs.filter((p) => p.is_owned)}
+          packs={visibleLoadedPacks.filter((p) => p.is_owned)}
           onClose={() => setShowAutoSort(false)}
           onApplyDraft={handleApplyAutoSort}
         />

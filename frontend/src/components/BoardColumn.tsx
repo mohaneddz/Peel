@@ -43,7 +43,7 @@ export const BoardColumn: React.FC<BoardColumnProps> = ({
     dragStartRef.current = { startX: e.clientX, startW: width };
     const onMove = (ev: MouseEvent) => {
       if (!dragStartRef.current) return;
-      const next = Math.max(220, Math.min(520, dragStartRef.current.startW + (ev.clientX - dragStartRef.current.startX)));
+      const next = Math.max(168, Math.min(520, dragStartRef.current.startW + (ev.clientX - dragStartRef.current.startX)));
       onResizeWidth(next);
     };
     const onUp = () => {
@@ -126,14 +126,20 @@ export const BoardColumn: React.FC<BoardColumnProps> = ({
         type="button"
         onClick={onFocusPack}
         title={`Open ${pack.title} (@${pack.short_name})`}
-        className="relative px-3 pt-4 pb-3 shrink-0 text-left group cursor-pointer"
+        className={`relative shrink-0 text-left group cursor-pointer ${
+          width < 215 ? 'px-2 pt-3 pb-2' : 'px-3 pt-4 pb-3'
+        }`}
       >
         <div
-          className={`relative rounded-xl px-3.5 py-2.5 pl-14 torn-cta transition-transform duration-150 group-hover:-rotate-1 ${
-            isLimeHeader ? 'bg-[#D7FA79] text-[#141512]' : 'bg-[#F2EEE4] text-[#141512]'
-          }`}
+          className={`relative rounded-xl torn-cta transition-transform duration-150 group-hover:-rotate-1 ${
+            width < 215 ? 'px-2.5 py-2 pl-11' : 'px-3.5 py-2.5 pl-14'
+          } ${isLimeHeader ? 'bg-[#D7FA79] text-[#141512]' : 'bg-[#F2EEE4] text-[#141512]'}`}
         >
-          <div className="font-display font-extrabold text-[21px] leading-none tracking-[-0.04em] truncate -rotate-1 pr-6">
+          <div
+            className={`font-display font-extrabold leading-none tracking-[-0.04em] truncate -rotate-1 pr-5 ${
+              width < 215 ? 'text-[16px]' : 'text-[21px]'
+            }`}
+          >
             {displayTitle}
           </div>
           <div
@@ -150,12 +156,18 @@ export const BoardColumn: React.FC<BoardColumnProps> = ({
           </div>
         </div>
 
-        <div className="absolute left-2.5 top-2 w-13 h-13 flex items-center justify-center pointer-events-none">
+        <div
+          className={`absolute flex items-center justify-center pointer-events-none ${
+            width < 215 ? 'left-1.5 top-2 w-10 h-10' : 'left-2.5 top-2 w-13 h-13'
+          }`}
+        >
           <img
             src={pack.icon_url || `/api/packs/${pack.short_name}/icon`}
             alt={pack.title}
             loading="lazy"
-            className="w-12 h-12 object-contain sticker-cutout -rotate-6 group-hover:scale-105 transition-transform"
+            className={`object-contain sticker-cutout -rotate-6 group-hover:scale-105 transition-transform ${
+              width < 215 ? 'w-9 h-9' : 'w-12 h-12'
+            }`}
             onError={(e) => {
               (e.currentTarget as HTMLImageElement).style.display = 'none';
             }}
