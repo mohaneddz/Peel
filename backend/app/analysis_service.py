@@ -65,6 +65,151 @@ def _emotion_rank(emojis: list[str]) -> int:
 
 ANALYSIS_CACHE_FILE = CACHE_DIR / "analysis_cache.json"
 EMBEDDINGS_CACHE_FILE = CACHE_DIR / "embeddings_cache.npz"
+ANALYSIS_VERSION = "2.0.0"
+EMBEDDING_VERSION = "vis-v2"
+
+_ARABIC_RE = __import__("re").compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
+_FRENCH_ACCENT_RE = __import__("re").compile(r"[àâäçéèêëîïôöùûüÿœæÀÂÄÇÉÈÊËÎÏÔÖÙÛÜŸŒÆ]")
+_FRENCH_WORDS = {
+    "les", "des", "une", "pas", "que", "qui", "pour", "avec", "dans", "mais",
+    "moi", "toi", "lui", "nous", "vous", "mdr", "ptdr", "frere", "frère", "quand",
+    "trop", "bien", "rien", "tout", "fait", "suis", "est", "sont", "cest", "mdrr",
+}
+
+SUBJECT_KEYWORDS: dict[str, set[str]] = {
+    "cat": {"cat", "kitty", "kitten", "meow", "neko", "chat", "قط", "🐱", "😺", "😸", "😹", "😻", "😼", "😽", "🙀", "😿", "😾", "🐈"},
+    "dog": {"dog", "doge", "puppy", "pup", "woof", "chien", "كلب", "🐶", "🐕", "🐩", "🐺"},
+    "animal": {"frog", "pepe", "bird", "duck", "monkey", "ape", "bear", "rabbit", "bunny", "hamster", "cow", "capybara", "🐸", "🐵", "🐻", "🐰", "🦆", "🐔", "🐹", "🐼", "🦊"},
+    "anime": {"anime", "manga", "gojo", "jjk", "naruto", "luffy", "goku", "miku", "waifu", "chibi", "senpai", "otaku", "kawaii"},
+    "reaction": {"bruh", "bro", "wtf", "nah", "fr", "real", "mood", "literally", "pov", "when", "me", "my man", "hear me out"},
+    "wholesome": {"love", "cute", "hug", "heart", "sweet", "aww", "goodnight", "gm", "❤️", "🥰", "🥺", "🫶", "🤗", "💖"},
+    "cursed": {"cursed", "deepfried", "demon", "skull", "dead", "insane", "unhinged", "chaos", "💀", "☠️", "👹", "🤡"},
+    "gaming": {"game", "gamer", "minecraft", "fortnite", "valorant", "league", "chess", "skill issue", "gg", "🎮", "🕹️"},
+    "arabic_meme": {"يا", "والله", "ما", "لا", "في", "من", "على", "انا", "انت", "خلاص", "حبيبي", "وش", "عادي", "اصمت", "فقد"},
+}
+
+
+def _detect_languages(text: str) -> list[str]:
+    langs: list[str] = []
+    if _ARABIC_RE.search(text or ""):
+        langs.append("ar")
+    tokens = _normalize_text_tokens(text)
+    if _FRENCH_ACCENT_RE.search(text or "") or len(tokens & _FRENCH_WORDS) >= 1:
+        langs.append("fr")
+    ascii_words = [t for t in tokens if t.isascii() and t.isalpha()]
+    if ascii_words and ("fr" not in langs or len(ascii_words) >= 3):
+        langs.append("en")
+    return langs
+
+
+def _classify_visual_style(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    bg_type: str,
+    has_text: bool,
+    text_len: int,
+) -> tuple[str, float]:
+    a_f = (alpha.astype(np.float32) / 255.0)[..., None]
+    comp = (rgb.astype(np.float32) * a_f + 255.0 * (1.0 - a_f)).astype(np.uint8)
+    gray = cv2.cvtColor(comp, cv2.COLOR_RGB2GRAY)
+    hsv = cv2.cvtColor(comp, cv2.COLOR_RGB2HSV)
+
+    edges = cv2.Canny(gray, 90, 200)
+    edge_density = float(np.count_nonzero(edges)) / float(edges.size)
+    blur = cv2.GaussianBlur(gray.astype(np.float32), (5, 5), 0)
+    local_var = float(np.mean((gray.astype(np.float32) - blur) ** 2))
+
+    q_rgb = (comp // 32).reshape(-1, 3)
+    unique_bins = int(np.unique(q_rgb, axis=0).shape[0])
+    high_sat_ratio = float(np.count_nonzero(hsv[:, :, 1] > 210)) / float(gray.size)
+    extreme_contrast = float(np.std(gray))
+    low_sat_ratio = float(np.count_nonzero(hsv[:, :, 1] < 28)) / float(gray.size)
+
+    if has_text and bg_type in ("white", "dark") and unique_bins <= 26 and text_len >= 4:
+        return "text_card", 0.86
+    if low_sat_ratio >= 0.86 and edge_density >= 0.06:
+        return "manga_bw", 0.85
+    if (high_sat_ratio >= 0.28 and local_var >= 380) or (local_var >= 720 and extreme_contrast >= 72):
+        return "cursed_absurd", 0.78
+    if unique_bins <= 85 and edge_density >= 0.055 and local_var < 260:
+        return "anime", 0.76
+    if unique_bins <= 55 and local_var < 220:
+        return "illustration", 0.74
+    return "photo_meme", 0.80
+
+
+def _infer_emotion(emojis: list[str], keywords: list[str], text: str) -> str:
+    norm = {e.replace("\ufe0f", "") for e in emojis}
+    for name, bucket in EMOTION_BUCKETS:
+        if any(e in bucket or (e + "\ufe0f") in bucket for e in norm):
+            return name
+    low = f"{' '.join(keywords)} {text}".lower()
+    if any(w in low for w in ("lol", "lmao", "haha", "mdr", "dead", "skull", "funny")):
+        return "laugh"
+    if any(w in low for w in ("love", "cute", "heart", "sweet", "hug", "aww")):
+        return "love"
+    if any(w in low for w in ("wtf", "what", "shock", "bro", "nah", "crazy")):
+        return "shock"
+    if any(w in low for w in ("angry", "mad", "hate", "shut up", "stfu")):
+        return "angry"
+    if any(w in low for w in ("sad", "cry", "pain", "depressed", "lonely")):
+        return "sad"
+    if any(w in low for w in ("cool", "sigma", "gigachad", "based", "my man", "him")):
+        return "cool"
+    return "neutral"
+
+
+def _infer_subject_tags(
+    visual_style: str,
+    bg_type: str,
+    has_text: bool,
+    languages: list[str],
+    emojis: list[str],
+    keywords: list[str],
+    text: str,
+) -> list[str]:
+    tags: list[str] = []
+    haystack_tokens = _normalize_text_tokens(f"{' '.join(keywords)} {text}")
+    raw_low = f"{' '.join(keywords)} {text}".lower()
+    emoji_set = {e.replace("\ufe0f", "") for e in emojis}
+
+    for tag, vocab in SUBJECT_KEYWORDS.items():
+        if (haystack_tokens & vocab) or (emoji_set & vocab) or any(v in raw_low for v in vocab if len(v) >= 3 and " " in v):
+            tags.append(tag)
+
+    if visual_style in ("anime", "manga_bw") and "anime" not in tags:
+        tags.append("anime")
+    if visual_style == "cursed_absurd" and "cursed" not in tags:
+        tags.append("cursed")
+    if has_text and "meme_text" not in tags:
+        tags.append("meme_text")
+    if "ar" in languages and "arabic_meme" not in tags:
+        tags.append("arabic_meme")
+    if bg_type == "transparent":
+        tags.append("transparent_cutout")
+    elif bg_type == "white":
+        tags.append("white_bg")
+    return list(dict.fromkeys(tags))[:8]
+
+
+def _extract_video_frames(video_path: Path, max_frames: int = 3) -> list[np.ndarray]:
+    frames: list[np.ndarray] = []
+    cap = cv2.VideoCapture(str(video_path))
+    try:
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if total <= 0:
+            ok, bgr = cap.read()
+            if ok and bgr is not None:
+                frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+            return frames
+        for pos in [int(total * f) for f in (0.2, 0.5, 0.8)][:max_frames]:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, min(total - 1, pos)))
+            ok, bgr = cap.read()
+            if ok and bgr is not None:
+                frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+    finally:
+        cap.release()
+    return frames
 
 _ocr_engine: Any = None
 _ocr_attempted = False
@@ -327,17 +472,38 @@ class AnalysisService:
             pass
 
     def _analyze_one(self, doc_id: str, run_ocr: bool) -> tuple[StickerAnalysis, np.ndarray | None]:
-        img_path = telegram_manager.get_cached_thumb_path(doc_id)
-        if img_path is None or img_path.suffix.lower() not in (".png", ".webp"):
-            return StickerAnalysis(doc_id=doc_id), None
+        raw_path = telegram_manager.get_original_media_path(doc_id)
+        thumb_path = telegram_manager.get_cached_thumb_path(doc_id)
 
-        with Image.open(img_path) as pil_img:
-            rgba = pil_img.convert("RGBA")
-            w, h = rgba.size
-            arr = np.array(rgba)
+        cached_doc = telegram_manager._doc_cache.get(doc_id)
+        emojis = cached_doc[1] if cached_doc else []
+        keywords = cached_doc[2] if cached_doc else []
 
-        rgb = arr[:, :, :3]
-        alpha = arr[:, :, 3]
+        frames_rgb: list[np.ndarray] = []
+        frames_alpha: list[np.ndarray] = []
+
+        if raw_path is not None and raw_path.suffix.lower() == ".webm":
+            for fr in _extract_video_frames(raw_path, max_frames=3):
+                frames_rgb.append(fr)
+                frames_alpha.append(np.full(fr.shape[:2], 255, dtype=np.uint8))
+
+        if not frames_rgb and thumb_path is not None and thumb_path.suffix.lower() in (".png", ".webp"):
+            with Image.open(thumb_path) as pil_img:
+                arr = np.array(pil_img.convert("RGBA"))
+                frames_rgb.append(arr[:, :, :3])
+                frames_alpha.append(arr[:, :, 3])
+
+        if not frames_rgb:
+            return StickerAnalysis(doc_id=doc_id, analysis_version=ANALYSIS_VERSION, embedding_version=EMBEDDING_VERSION), None
+
+        primary_idx = 0
+        if len(frames_rgb) > 1:
+            sharpness = [float(cv2.Laplacian(cv2.cvtColor(f, cv2.COLOR_RGB2GRAY), cv2.CV_64F).var()) for f in frames_rgb]
+            primary_idx = int(np.argmax(sharpness))
+
+        rgb = frames_rgb[primary_idx]
+        alpha = frames_alpha[primary_idx]
+        h, w = alpha.shape
         a_f = (alpha.astype(np.float32) / 255.0)[..., None]
         comp = (rgb.astype(np.float32) * a_f + 255.0 * (1.0 - a_f)).astype(np.uint8)
         gray = cv2.cvtColor(comp, cv2.COLOR_RGB2GRAY)
@@ -347,10 +513,27 @@ class AnalysisService:
         bg_type, transp_ratio, white_border = _classify_background(rgb, alpha)
         dom_hex, hue, sat, light = _dominant_color(rgb, alpha)
         has_text, text_conf, detected_text = _detect_text(rgb, alpha, run_ocr=run_ocr)
-        emb = _extract_embedding(rgb, alpha)
+        text_langs = _detect_languages(detected_text)
+        visual_style, style_conf = _classify_visual_style(rgb, alpha, bg_type, has_text, len(detected_text))
+        emotion = _infer_emotion(emojis, keywords, detected_text)
+        subject_tags = _infer_subject_tags(visual_style, bg_type, has_text, text_langs, emojis, keywords, detected_text)
+
+        embs = [_extract_embedding(fr, al) for fr, al in zip(frames_rgb, frames_alpha)]
+        emb = np.mean(embs, axis=0).astype(np.float32)
+        nrm = float(np.linalg.norm(emb))
+        if nrm > 1e-8:
+            emb /= nrm
+
+        conf = style_conf
+        if has_text and text_conf > 0:
+            conf = 0.6 * conf + 0.4 * text_conf
+        if not subject_tags and emotion == "neutral":
+            conf = min(conf, 0.58)
 
         analysis = StickerAnalysis(
             doc_id=doc_id,
+            analysis_version=ANALYSIS_VERSION,
+            embedding_version=EMBEDDING_VERSION,
             background_type=bg_type,  # type: ignore[arg-type]
             transparent_ratio=round(transp_ratio, 3),
             white_border_ratio=round(white_border, 3),
@@ -364,6 +547,12 @@ class AnalysisService:
             has_text=has_text,
             text_confidence=text_conf,
             detected_text=detected_text,
+            text_languages=text_langs,
+            visual_style=visual_style,  # type: ignore[arg-type]
+            subject_tags=subject_tags,
+            emotion=emotion,
+            classification_confidence=round(float(np.clip(conf, 0.1, 0.99)), 3),
+            frame_count_analyzed=len(frames_rgb),
             dhash=dhash,
             phash=phash,
         )
@@ -373,11 +562,12 @@ class AnalysisService:
         self._ensure_loaded()
         missing = [
             did for did in doc_ids
-            if did not in self._meta_cache or did not in self._embeddings
+            if did not in self._meta_cache
+            or did not in self._embeddings
+            or self._meta_cache.get(did, {}).get("analysis_version") != ANALYSIS_VERSION
         ]
 
         if missing:
-            # RapidOCR is thread-safe-ish when initialized once; initialize before pool
             if run_ocr:
                 _get_ocr()
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -390,8 +580,11 @@ class AnalysisService:
 
         out: dict[str, StickerAnalysis] = {}
         for did in doc_ids:
-            raw = self._meta_cache.get(did)
-            out[did] = StickerAnalysis(**raw) if raw else StickerAnalysis(doc_id=did)
+            raw = dict(self._meta_cache.get(did) or {"doc_id": did})
+            override = studio_state_service.get_analysis_override(did)
+            if override:
+                raw.update(override)
+            out[did] = StickerAnalysis(**raw)
         return out
 
     def _pair_similarity(self, id1: str, id2: str) -> float:

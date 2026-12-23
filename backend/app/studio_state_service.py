@@ -109,5 +109,20 @@ class StudioStateService:
                 return True
         return False
 
+    def save_analysis_override(self, doc_id: str, patch: dict) -> StudioStateResponse:
+        self._ensure_loaded()
+        current = dict(self._state.analysis_overrides.get(doc_id, {}))
+        for k, v in patch.items():
+            if v is not None:
+                current[k] = v
+        current["user_corrected"] = True
+        self._state.analysis_overrides[doc_id] = current
+        self._save()
+        return self._state
+
+    def get_analysis_override(self, doc_id: str) -> dict | None:
+        self._ensure_loaded()
+        return self._state.analysis_overrides.get(doc_id)
+
 
 studio_state_service = StudioStateService()

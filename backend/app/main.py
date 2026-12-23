@@ -10,7 +10,9 @@ from fastapi.staticfiles import StaticFiles
 
 from .analysis_service import analysis_service
 from .apply_service import apply_service
+from .groq_service import groq_service
 from .models import (
+    AnalysisCorrectionRequest,
     AnalyzeRequest,
     ApplyJobStatus,
     ApplyPlanRequest,
@@ -46,6 +48,12 @@ from .models import (
     SuggestReplacementsRequest,
     ToggleFavouriteRequest,
     UpdateCollectionRequest,
+)
+from .organize_service import (
+    AutoOrganizeRequest,
+    AutoOrganizeResponse,
+    OrganizePreset,
+    organize_service,
 )
 from .studio_state_service import studio_state_service
 from .telegram_service import telegram_manager
@@ -350,6 +358,73 @@ async def delete_collection(collection_id: str):
 @app.post("/api/studio/retained-duplicates", response_model=StudioStateResponse)
 async def set_retained_duplicate(req: RetainDuplicateRequest):
     return studio_state_service.set_retained_duplicate(req.doc_ids, req.retained)
+
+
+@app.post("/api/studio/analysis-correction", response_model=StudioStateResponse)
+async def save_analysis_correction(req: AnalysisCorrectionRequest):
+    patch = req.model_dump(exclude={"doc_id"}, exclude_none=True)
+    return studio_state_service.save_analysis_override(req.doc_id, patch)
+
+
+# --- Groq Optional Free-Tier Provider Endpoints ---
+
+@app.get("/api/groq/status")
+async def groq_status():
+    return groq_service.get_status()
+
+
+@app.post("/api/groq/configure")
+async def groq_configure(payload: dict):
+    try:
+        return groq_service.configure(
+            api_key=payload.get("api_key"),
+            selected_model=payload.get("selected_model"),
+            selected_vision_model=payload.get("selected_vision_model"),
+            token_budget=payload.get("token_budget"),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/groq/test")
+async def groq_test():
+    try:
+        return await groq_service.test_connection()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/groq/models")
+async def groq_models():
+    try:
+        return {"models": await groq_service.discover_models()}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- Auto-Organize & Automatic Pack Creation Endpoints ---
+
+@app.post("/api/organize/run", response_model=AutoOrganizeResponse)
+async def run_auto_organize(req: AutoOrganizeRequest):
+    try:
+        return await organize_service.organize(req)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/organize/presets", response_model=list[OrganizePreset])
+async def list_organize_presets():
+    return organize_service.list_presets()
+
+
+@app.post("/api/organize/presets", response_model=list[OrganizePreset])
+async def save_organize_preset(preset: OrganizePreset):
+    return organize_service.save_preset(preset)
+
+
+@app.delete("/api/organize/presets/{preset_id}", response_model=list[OrganizePreset])
+async def delete_organize_preset(preset_id: str):
+    return organize_service.delete_preset(preset_id)
 
 
 # --- Visual Analysis & Auto-Sort Endpoints ---

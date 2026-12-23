@@ -138,6 +138,8 @@ class SetCoverFromStickerRequest(BaseModel):
 
 class StickerAnalysis(BaseModel):
     doc_id: str
+    analysis_version: str = "2.0.0"
+    embedding_version: str = "vis-v2"
     background_type: Literal["transparent", "white", "dark", "colored", "unknown"] = "unknown"
     transparent_ratio: float = 0.0
     white_border_ratio: float = 0.0
@@ -151,6 +153,15 @@ class StickerAnalysis(BaseModel):
     has_text: bool = False
     text_confidence: float = 0.0
     detected_text: str = ""
+    text_languages: list[str] = Field(default_factory=list)
+    visual_style: Literal[
+        "photo_meme", "anime", "manga_bw", "illustration", "text_card", "cursed_absurd", "unknown"
+    ] = "unknown"
+    subject_tags: list[str] = Field(default_factory=list)
+    emotion: str = "neutral"
+    classification_confidence: float = 0.75
+    frame_count_analyzed: int = 1
+    user_corrected: bool = False
     cluster_id: int | None = None
     dhash: str = ""
     phash: str = ""
@@ -257,6 +268,17 @@ class StudioStateResponse(BaseModel):
     favourites: list[str] = Field(default_factory=list)
     collections: list[VirtualCollection] = Field(default_factory=list)
     retained_duplicates: list[list[str]] = Field(default_factory=list)
+    analysis_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+class AnalysisCorrectionRequest(BaseModel):
+    doc_id: str
+    background_type: str | None = None
+    has_text: bool | None = None
+    visual_style: str | None = None
+    emotion: str | None = None
+    subject_tags: list[str] | None = None
+    detected_text: str | None = None
 
 
 class ToggleFavouriteRequest(BaseModel):
