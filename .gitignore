@@ -1,0 +1,25 @@
+# Secrets & Telegram sessions (NEVER commit!)
+*.session
+*.session-journal
+api.json
+.env
+.env.*
+backend/.runtime_sessions/
+backend/.cache/
+backend/.backups/
+
+# Python
+__pycache__/
+*.py[cod]
+backend/.venv/
+.venv/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

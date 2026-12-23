@@ -1,0 +1,755 @@
+from __future__ import annotations
+
+import colorsys
+import json
+import math
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image
+from scipy.fftpack import dct
+from sklearn.cluster import AgglomerativeClustering
+
+from .models import (
+    AutoSortPackInput,
+    AutoSortRequest,
+    AutoSortResponse,
+    DuplicateGroup,
+    DuplicateMatch,
+    StickerAnalysis,
+)
+from .telegram_service import CACHE_DIR, telegram_manager
+
+ANALYSIS_CACHE_FILE = CACHE_DIR / "analysis_cache.json"
+EMBEDDINGS_CACHE_FILE = CACHE_DIR / "embeddings_cache.npz"
+
+_ocr_engine: Any = None
+_ocr_attempted = False
+
+
+def _get_ocr():
+    global _ocr_engine, _ocr_attempted
+    if _ocr_attempted:
+        return _ocr_engine
+    _ocr_attempted = True
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+
+        _ocr_engine = RapidOCR()
+    except Exception:
+        _ocr_engine = None
+    return _ocr_engine
+
+
+def _compute_dhash(gray_img: np.ndarray, hash_size: int = 8) -> str:
+    resized = cv2.resize(gray_img, (hash_size + 1, hash_size), interpolation=cv2.INTER_AREA)
+    diff = resized[:, 1:] > resized[:, :-1]
+    bits = diff.flatten()
+    val = 0
+    for b in bits:
+        val = (val << 1) | int(b)
+    return f"{val:016x}"
+
+
+def _compute_phash(gray_img: np.ndarray, hash_size: int = 8) -> str:
+    resized = cv2.resize(gray_img, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
+    d = dct(dct(resized, axis=0, norm="ortho"), axis=1, norm="ortho")
+    low = d[:hash_size, :hash_size].flatten()
+    # Exclude DC component from median
+    med = float(np.median(low[1:]))
+    bits = low > med
+    val = 0
+    for b in bits:
+        val = (val << 1) | int(b)
+    return f"{val:016x}"
+
+
+def _hamming_similarity(h1: str, h2: str) -> float:
+    if not h1 or not h2 or len(h1) != len(h2):
+        return 0.0
+    xor = int(h1, 16) ^ int(h2, 16)
+    dist = xor.bit_count()
+    total_bits = len(h1) * 4
+    return 1.0 - (dist / total_bits)
+
+
+def _extract_embedding(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+    """Fast, L2-normalized multi-scale visual embedding (color + spatial + edge/HOG + DCT)."""
+    # Composite onto neutral gray for consistent visual comparison
+    a_f = (alpha.astype(np.float32) / 255.0)[..., None]
+    comp = (rgb.astype(np.float32) * a_f + 128.0 * (1.0 - a_f)).astype(np.uint8)
+
+    # 1. Global HSV color histogram (16 H x 4 S x 4 V -> 256? Keep compact: 12 H + 8 S + 8 V = 28, plus 3x3 LAB means = 27)
+    hsv = cv2.cvtColor(comp, cv2.COLOR_RGB2HSV)
+    mask = (alpha > 20).astype(np.uint8) * 255
+    if int(np.count_nonzero(mask)) < 10:
+        mask = None
+
+    h_hist = cv2.calcHist([hsv], [0], mask, [16], [0, 180]).flatten()
+    s_hist = cv2.calcHist([hsv], [1], mask, [8], [0, 256]).flatten()
+    v_hist = cv2.calcHist([hsv], [2], mask, [8], [0, 256]).flatten()
+    for hist in (h_hist, s_hist, v_hist):
+        s = float(hist.sum())
+        if s > 0:
+            hist /= s
+
+    # 2. Spatial 4x4 grid RGB + Alpha means (4*4*4 = 64 dims)
+    small_rgb = cv2.resize(comp, (4, 4), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    small_a = cv2.resize(alpha, (4, 4), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    spatial = np.concatenate([small_rgb.flatten(), small_a.flatten()])
+
+    # 3. Edge / Gradient orientation histogram in 2x2 quadrants (4 * 8 = 32 dims)
+    gray = cv2.cvtColor(comp, cv2.COLOR_RGB2GRAY)
+    gray64 = cv2.resize(gray, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
+    gx = cv2.Sobel(gray64, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray64, cv2.CV_32F, 0, 1, ksize=3)
+    mag, ang = cv2.cartToPolar(gx, gy, angleInDegrees=True)
+    hog_parts = []
+    for r in range(2):
+        for c in range(2):
+            m_q = mag[r * 32 : (r + 1) * 32, c * 32 : (c + 1) * 32]
+            a_q = ang[r * 32 : (r + 1) * 32, c * 32 : (c + 1) * 32]
+            bins = np.zeros(8, dtype=np.float32)
+            idx = np.clip((a_q / 45.0).astype(np.int32), 0, 7)
+            for b in range(8):
+                bins[b] = float(m_q[idx == b].sum())
+            norm = float(np.linalg.norm(bins)) + 1e-6
+            hog_parts.append(bins / norm)
+    hog = np.concatenate(hog_parts)
+
+    # 4. Low-frequency DCT texture signature (6x6 = 36 dims)
+    gray32 = cv2.resize(gray, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    d = dct(dct(gray32, axis=0, norm="ortho"), axis=1, norm="ortho")
+    dct_feat = d[:6, :6].flatten()
+    dct_norm = float(np.linalg.norm(dct_feat)) + 1e-6
+    dct_feat = dct_feat / dct_norm
+
+    # Weighted concatenation so structure + color both shine
+    vec = np.concatenate([
+        h_hist * 1.4,
+        s_hist * 0.7,
+        v_hist * 0.7,
+        spatial * 1.1,
+        hog * 1.5,
+        dct_feat * 1.6,
+    ]).astype(np.float32)
+
+    norm = float(np.linalg.norm(vec))
+    if norm > 1e-8:
+        vec /= norm
+    return vec
+
+
+def _classify_background(rgb: np.ndarray, alpha: np.ndarray) -> tuple[str, float, float]:
+    h, w = alpha.shape
+    total = float(h * w)
+    transparent_ratio = float(np.count_nonzero(alpha < 30)) / total
+
+    # Border ring (outer 10% or at least 6px)
+    b = max(4, min(h, w) // 10)
+    border_mask = np.zeros((h, w), dtype=bool)
+    border_mask[:b, :] = True
+    border_mask[-b:, :] = True
+    border_mask[:, :b] = True
+    border_mask[:, -b:] = True
+
+    border_alpha = alpha[border_mask]
+    border_rgb = rgb[border_mask]
+
+    border_transparent_ratio = float(np.count_nonzero(border_alpha < 30)) / float(border_alpha.size)
+
+    # Check opaque border pixels for white / dark
+    opaque_border = border_rgb[border_alpha >= 180]
+    white_border_ratio = 0.0
+    dark_border_ratio = 0.0
+    if opaque_border.shape[0] > 0:
+        is_white = (
+            (opaque_border[:, 0] >= 225)
+            & (opaque_border[:, 1] >= 225)
+            & (opaque_border[:, 2] >= 225)
+            & ((opaque_border.max(axis=1) - opaque_border.min(axis=1)) <= 28)
+        )
+        white_border_ratio = float(np.count_nonzero(is_white)) / float(border_alpha.size)
+        is_dark = (opaque_border[:, 0] <= 45) & (opaque_border[:, 1] <= 45) & (opaque_border[:, 2] <= 45)
+        dark_border_ratio = float(np.count_nonzero(is_dark)) / float(border_alpha.size)
+
+    # Also check overall white-ish canvas (for stickers with tiny rounded corners)
+    opaque_all = rgb[alpha >= 180]
+    overall_white_ratio = 0.0
+    if opaque_all.shape[0] > 0:
+        all_w = (
+            (opaque_all[:, 0] >= 230)
+            & (opaque_all[:, 1] >= 230)
+            & (opaque_all[:, 2] >= 230)
+            & ((opaque_all.max(axis=1) - opaque_all.min(axis=1)) <= 25)
+        )
+        overall_white_ratio = float(np.count_nonzero(all_w)) / float(opaque_all.shape[0])
+
+    if border_transparent_ratio >= 0.45 or transparent_ratio >= 0.22:
+        # Even if slightly transparent around edges, if >75% of border is transparent -> transparent
+        if white_border_ratio >= 0.55 and transparent_ratio < 0.15:
+            return "white", transparent_ratio, white_border_ratio
+        return "transparent", transparent_ratio, white_border_ratio
+
+    if white_border_ratio >= 0.52 or (white_border_ratio >= 0.35 and overall_white_ratio >= 0.35):
+        return "white", transparent_ratio, white_border_ratio
+
+    if dark_border_ratio >= 0.55:
+        return "dark", transparent_ratio, white_border_ratio
+
+    return "colored", transparent_ratio, white_border_ratio
+
+
+def _dominant_color(rgb: np.ndarray, alpha: np.ndarray) -> tuple[str, float, float, float]:
+    fg = rgb[alpha >= 120]
+    if fg.shape[0] == 0:
+        return "#888888", 0.0, 0.0, 0.5
+    # Prefer non-pure-white/black pixels if enough exist so memes get their true accent color
+    sat_mask = (fg.max(axis=1) - fg.min(axis=1)) > 25
+    sample = fg[sat_mask] if int(np.count_nonzero(sat_mask)) > fg.shape[0] * 0.12 else fg
+    mean_rgb = sample.mean(axis=0)
+    r, g, b = int(round(mean_rgb[0])), int(round(mean_rgb[1])), int(round(mean_rgb[2]))
+    h, l, s = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+    return f"#{r:02x}{g:02x}{b:02x}", round(h * 360.0, 2), round(s, 3), round(l, 3)
+
+
+def _detect_text(rgb: np.ndarray, alpha: np.ndarray, run_ocr: bool) -> tuple[bool, float, str]:
+    # Composite onto white for clean OCR
+    a_f = (alpha.astype(np.float32) / 255.0)[..., None]
+    comp_white = (rgb.astype(np.float32) * a_f + 255.0 * (1.0 - a_f)).astype(np.uint8)
+
+    if run_ocr:
+        ocr = _get_ocr()
+        if ocr is not None:
+            try:
+                bgr = cv2.cvtColor(comp_white, cv2.COLOR_RGB2BGR)
+                result, _ = ocr(bgr)
+                if result:
+                    texts: list[str] = []
+                    confs: list[float] = []
+                    for item in result:
+                        txt = str(item[1]).strip()
+                        conf = float(item[2])
+                        # Ignore tiny 1-char noise with low confidence
+                        alnum = "".join(ch for ch in txt if ch.isalnum())
+                        if conf >= 0.58 and len(alnum) >= 2:
+                            texts.append(txt)
+                            confs.append(conf)
+                    if texts:
+                        joined = " ".join(texts)
+                        max_conf = max(confs)
+                        return True, round(max_conf, 3), joined[:240]
+                return False, 0.0, ""
+            except Exception:
+                pass
+
+    # Fallback heuristic if OCR is unavailable
+    gray = cv2.cvtColor(comp_white, cv2.COLOR_RGB2GRAY)
+    edges = cv2.Canny(gray, 100, 220)
+    density = float(np.count_nonzero(edges)) / float(edges.size)
+    return density > 0.14, round(min(density * 4.0, 1.0), 3), ""
+
+
+class AnalysisService:
+    def __init__(self) -> None:
+        self._meta_cache: dict[str, dict[str, Any]] = {}
+        self._embeddings: dict[str, np.ndarray] = {}
+        self._loaded = False
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        if ANALYSIS_CACHE_FILE.is_file():
+            try:
+                self._meta_cache = json.loads(ANALYSIS_CACHE_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                self._meta_cache = {}
+        if EMBEDDINGS_CACHE_FILE.is_file():
+            try:
+                data = np.load(EMBEDDINGS_CACHE_FILE)
+                self._embeddings = {k: data[k] for k in data.files}
+            except Exception:
+                self._embeddings = {}
+
+    def _save_cache(self) -> None:
+        try:
+            ANALYSIS_CACHE_FILE.write_text(
+                json.dumps(self._meta_cache, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            if self._embeddings:
+                np.savez_compressed(EMBEDDINGS_CACHE_FILE, **self._embeddings)
+        except Exception:
+            pass
+
+    def _analyze_one(self, doc_id: str, run_ocr: bool) -> tuple[StickerAnalysis, np.ndarray | None]:
+        img_path = telegram_manager.get_cached_thumb_path(doc_id)
+        if img_path is None or img_path.suffix.lower() not in (".png", ".webp"):
+            return StickerAnalysis(doc_id=doc_id), None
+
+        with Image.open(img_path) as pil_img:
+            rgba = pil_img.convert("RGBA")
+            w, h = rgba.size
+            arr = np.array(rgba)
+
+        rgb = arr[:, :, :3]
+        alpha = arr[:, :, 3]
+        a_f = (alpha.astype(np.float32) / 255.0)[..., None]
+        comp = (rgb.astype(np.float32) * a_f + 255.0 * (1.0 - a_f)).astype(np.uint8)
+        gray = cv2.cvtColor(comp, cv2.COLOR_RGB2GRAY)
+
+        dhash = _compute_dhash(gray)
+        phash = _compute_phash(gray)
+        bg_type, transp_ratio, white_border = _classify_background(rgb, alpha)
+        dom_hex, hue, sat, light = _dominant_color(rgb, alpha)
+        has_text, text_conf, detected_text = _detect_text(rgb, alpha, run_ocr=run_ocr)
+        emb = _extract_embedding(rgb, alpha)
+
+        analysis = StickerAnalysis(
+            doc_id=doc_id,
+            background_type=bg_type,  # type: ignore[arg-type]
+            transparent_ratio=round(transp_ratio, 3),
+            white_border_ratio=round(white_border, 3),
+            dominant_hex=dom_hex,
+            hue=hue,
+            saturation=sat,
+            lightness=light,
+            aspect_ratio=round(w / max(h, 1), 3),
+            width=w,
+            height=h,
+            has_text=has_text,
+            text_confidence=text_conf,
+            detected_text=detected_text,
+            dhash=dhash,
+            phash=phash,
+        )
+        return analysis, emb
+
+    def analyze_batch(self, doc_ids: list[str], run_ocr: bool = True) -> dict[str, StickerAnalysis]:
+        self._ensure_loaded()
+        missing = [
+            did for did in doc_ids
+            if did not in self._meta_cache or did not in self._embeddings
+        ]
+
+        if missing:
+            # RapidOCR is thread-safe-ish when initialized once; initialize before pool
+            if run_ocr:
+                _get_ocr()
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(lambda d: self._analyze_one(d, run_ocr), missing))
+            for did, (analysis, emb) in zip(missing, results):
+                self._meta_cache[did] = analysis.model_dump()
+                if emb is not None:
+                    self._embeddings[did] = emb
+            self._save_cache()
+
+        out: dict[str, StickerAnalysis] = {}
+        for did in doc_ids:
+            raw = self._meta_cache.get(did)
+            out[did] = StickerAnalysis(**raw) if raw else StickerAnalysis(doc_id=did)
+        return out
+
+    def _pair_similarity(self, id1: str, id2: str) -> float:
+        m1 = self._meta_cache.get(id1)
+        m2 = self._meta_cache.get(id2)
+        e1 = self._embeddings.get(id1)
+        e2 = self._embeddings.get(id2)
+        if not m1 or not m2:
+            return 0.0
+
+        dh = _hamming_similarity(m1.get("dhash", ""), m2.get("dhash", ""))
+        ph = _hamming_similarity(m1.get("phash", ""), m2.get("phash", ""))
+        hash_sim = max(dh, ph) * 0.65 + min(dh, ph) * 0.35
+
+        cos_sim = 0.0
+        if e1 is not None and e2 is not None:
+            cos_sim = float(np.clip(np.dot(e1, e2), 0.0, 1.0))
+
+        # Blend perceptual hash (exact/crop/recompression dupes) + visual embedding (template/near-dupes)
+        return round(0.55 * hash_sim + 0.45 * cos_sim, 4)
+
+    def find_duplicates(self, doc_ids: list[str], threshold: float = 0.84) -> list[DuplicateGroup]:
+        self.analyze_batch(doc_ids, run_ocr=False)
+        unique_ids = list(dict.fromkeys(doc_ids))
+        n = len(unique_ids)
+        if n < 2:
+            return []
+
+        # Fast vectorized cosine pre-filter + exact hash check
+        parent = list(range(n))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a: int, b: int) -> None:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        pair_scores: dict[tuple[int, int], float] = {}
+
+        # Build embedding matrix for instant matrix multiply
+        valid_indices = [i for i, did in enumerate(unique_ids) if did in self._embeddings]
+        cos_mat: np.ndarray | None = None
+        index_to_pos = {idx: pos for pos, idx in enumerate(valid_indices)}
+        if len(valid_indices) >= 2:
+            mat = np.stack([self._embeddings[unique_ids[i]] for i in valid_indices], axis=0)
+            cos_mat = np.clip(mat @ mat.T, 0.0, 1.0)
+
+        for i in range(n):
+            id1 = unique_ids[i]
+            m1 = self._meta_cache.get(id1)
+            if not m1:
+                continue
+            dh1, ph1 = m1.get("dhash", ""), m1.get("phash", "")
+            p1 = index_to_pos.get(i)
+            for j in range(i + 1, n):
+                id2 = unique_ids[j]
+                m2 = self._meta_cache.get(id2)
+                if not m2:
+                    continue
+                dh = _hamming_similarity(dh1, m2.get("dhash", ""))
+                ph = _hamming_similarity(ph1, m2.get("phash", ""))
+                hash_sim = max(dh, ph) * 0.65 + min(dh, ph) * 0.35
+
+                cos_sim = 0.0
+                if cos_mat is not None and p1 is not None:
+                    p2 = index_to_pos.get(j)
+                    if p2 is not None:
+                        cos_sim = float(cos_mat[p1, p2])
+
+                # Exact perceptual match OR high blended similarity
+                sim = max(hash_sim if hash_sim >= 0.92 else 0.0, 0.55 * hash_sim + 0.45 * cos_sim)
+                if sim >= threshold:
+                    union(i, j)
+                    pair_scores[(i, j)] = sim
+
+        groups_map: dict[int, list[int]] = {}
+        for i in range(n):
+            r = find(i)
+            groups_map.setdefault(r, []).append(i)
+
+        groups: list[DuplicateGroup] = []
+        for idx_list in groups_map.values():
+            if len(idx_list) < 2:
+                continue
+            max_sim = 0.0
+            member_scores: list[DuplicateMatch] = []
+            for a in idx_list:
+                best_for_a = 0.0
+                for b in idx_list:
+                    if a == b:
+                        continue
+                    key = (min(a, b), max(a, b))
+                    sc = pair_scores.get(key)
+                    if sc is None:
+                        sc = self._pair_similarity(unique_ids[a], unique_ids[b])
+                    if sc > best_for_a:
+                        best_for_a = sc
+                    if sc > max_sim:
+                        max_sim = sc
+                member_scores.append(DuplicateMatch(doc_id=unique_ids[a], similarity=round(best_for_a, 3)))
+            member_scores.sort(key=lambda m: m.similarity, reverse=True)
+            groups.append(
+                DuplicateGroup(
+                    id=f"dup-{unique_ids[idx_list[0]]}",
+                    max_similarity=round(max_sim, 3),
+                    members=member_scores,
+                )
+            )
+
+        groups.sort(key=lambda g: (g.max_similarity, len(g.members)), reverse=True)
+        return groups
+
+    def find_similar(self, target_doc_id: str, candidate_doc_ids: list[str], top_k: int = 12) -> list[DuplicateMatch]:
+        all_ids = list(dict.fromkeys([target_doc_id, *candidate_doc_ids]))
+        self.analyze_batch(all_ids, run_ocr=False)
+        scored: list[DuplicateMatch] = []
+        for cid in candidate_doc_ids:
+            if cid == target_doc_id:
+                continue
+            sim = self._pair_similarity(target_doc_id, cid)
+            scored.append(DuplicateMatch(doc_id=cid, similarity=round(sim, 3)))
+        scored.sort(key=lambda m: m.similarity, reverse=True)
+        return scored[:top_k]
+
+    def _order_by_similarity_chain(self, doc_ids: list[str]) -> list[str]:
+        if len(doc_ids) <= 2:
+            return list(doc_ids)
+        remaining = list(doc_ids)
+        # Build embedding matrix for fast greedy nearest-neighbor path
+        embs = [self._embeddings.get(did) for did in remaining]
+        n = len(remaining)
+        dim = next((e.shape[0] for e in embs if e is not None), 0)
+        if dim == 0:
+            return remaining
+        mat = np.stack([e if e is not None else np.zeros(dim, dtype=np.float32) for e in embs], axis=0)
+        sim_mat = mat @ mat.T
+        np.fill_diagonal(sim_mat, -1.0)
+
+        # Start from the item with highest average similarity to its top-3 neighbors (strongest visual anchor)
+        top3_means = np.sort(sim_mat, axis=1)[:, -min(3, n - 1) :].mean(axis=1)
+        start = int(np.argmax(top3_means))
+
+        visited = np.zeros(n, dtype=bool)
+        order = [start]
+        visited[start] = True
+        curr = start
+        for _ in range(n - 1):
+            row = sim_mat[curr].copy()
+            row[visited] = -2.0
+            nxt = int(np.argmax(row))
+            order.append(nxt)
+            visited[nxt] = True
+            curr = nxt
+
+        return [remaining[i] for i in order]
+
+    def _cluster_and_order(self, doc_ids: list[str]) -> tuple[list[str], dict[str, int]]:
+        if len(doc_ids) <= 3:
+            return list(doc_ids), {d: 0 for d in doc_ids}
+        embs = [self._embeddings.get(did) for did in doc_ids]
+        dim = next((e.shape[0] for e in embs if e is not None), 0)
+        if dim == 0:
+            return list(doc_ids), {d: 0 for d in doc_ids}
+        mat = np.stack([e if e is not None else np.zeros(dim, dtype=np.float32) for e in embs], axis=0)
+        n_clusters = max(2, min(len(doc_ids) // 5, 24))
+        try:
+            model = AgglomerativeClustering(n_clusters=n_clusters, metric="cosine", linkage="average")
+            labels = model.fit_predict(mat)
+        except Exception:
+            labels = np.zeros(len(doc_ids), dtype=int)
+
+        clusters: dict[int, list[str]] = {}
+        for did, lbl in zip(doc_ids, labels):
+            clusters.setdefault(int(lbl), []).append(did)
+
+        # Sort clusters by size (largest meme families first) and chain-order inside each cluster
+        sorted_clusters = sorted(clusters.items(), key=lambda kv: len(kv[1]), reverse=True)
+        ordered: list[str] = []
+        cluster_map: dict[str, int] = {}
+        for new_cid, (_, members) in enumerate(sorted_clusters):
+            chained = self._order_by_similarity_chain(members)
+            ordered.extend(chained)
+            for did in chained:
+                cluster_map[did] = new_cid
+        return ordered, cluster_map
+
+    def _order_by_background(self, doc_ids: list[str]) -> list[str]:
+        bg_rank = {"transparent": 0, "white": 1, "dark": 2, "colored": 3, "unknown": 4}
+        buckets: dict[int, list[str]] = {}
+        for did in doc_ids:
+            bg = self._meta_cache.get(did, {}).get("background_type", "unknown")
+            buckets.setdefault(bg_rank.get(bg, 4), []).append(did)
+        out: list[str] = []
+        for rank in sorted(buckets.keys()):
+            out.extend(self._order_by_similarity_chain(buckets[rank]))
+        return out
+
+    def _order_by_color_spectrum(self, doc_ids: list[str]) -> list[str]:
+        def key_fn(did: str):
+            m = self._meta_cache.get(did, {})
+            sat = float(m.get("saturation", 0.0))
+            hue = float(m.get("hue", 0.0))
+            light = float(m.get("lightness", 0.5))
+            # Put low-saturation (neutral/B&W/white) stickers neatly together, then rainbow hue
+            if sat < 0.14:
+                return (0, light, hue)
+            return (1, hue, -light)
+
+        return sorted(doc_ids, key=key_fn)
+
+    def _order_by_text_split(self, doc_ids: list[str]) -> list[str]:
+        no_text = [d for d in doc_ids if not self._meta_cache.get(d, {}).get("has_text", False)]
+        with_text = [d for d in doc_ids if self._meta_cache.get(d, {}).get("has_text", False)]
+        return self._order_by_similarity_chain(no_text) + self._order_by_similarity_chain(with_text)
+
+    def auto_sort(self, req: AutoSortRequest) -> AutoSortResponse:
+        all_ids = [did for p in req.packs for did in p.doc_ids]
+        self.analyze_batch(all_ids, run_ocr=True)
+        warnings: list[str] = []
+        cluster_map: dict[str, int] = {}
+
+        if req.strategy == "rule_distribute":
+            return self._rule_distribute(req)
+
+        def sort_list(ids: list[str]) -> list[str]:
+            if req.strategy == "similarity_chain":
+                return self._order_by_similarity_chain(ids)
+            if req.strategy == "cluster_groups":
+                ordered, cmap = self._cluster_and_order(ids)
+                cluster_map.update(cmap)
+                return ordered
+            if req.strategy == "background_type":
+                return self._order_by_background(ids)
+            if req.strategy == "color_spectrum":
+                return self._order_by_color_spectrum(ids)
+            if req.strategy == "text_split":
+                return self._order_by_text_split(ids)
+            return ids
+
+        if req.scope == "per_pack":
+            new_packs = [
+                AutoSortPackInput(short_name=p.short_name, doc_ids=sort_list(p.doc_ids))
+                for p in req.packs
+            ]
+            return AutoSortResponse(
+                packs=new_packs,
+                summary=f"Sorted {len(req.packs)} pack(s) independently using '{req.strategy}'.",
+                warnings=warnings,
+                cluster_map=cluster_map,
+            )
+
+        # Across all selected packs: sort globally then slice back respecting each pack's capacity (<=120)
+        global_sorted = sort_list(all_ids)
+        new_packs: list[AutoSortPackInput] = []
+        cursor = 0
+        for idx, p in enumerate(req.packs):
+            remaining_packs = len(req.packs) - idx - 1
+            max_take = min(120, len(global_sorted) - cursor)
+            # Keep original pack sizes if possible, otherwise fill up to 120
+            target_len = min(120, len(p.doc_ids))
+            if remaining_packs == 0:
+                take = max_take
+            else:
+                take = min(target_len, max_take)
+            chunk = global_sorted[cursor : cursor + take]
+            cursor += take
+            new_packs.append(AutoSortPackInput(short_name=p.short_name, doc_ids=chunk))
+
+        if cursor < len(global_sorted):
+            leftover = global_sorted[cursor:]
+            for npk in new_packs:
+                space = 120 - len(npk.doc_ids)
+                if space > 0 and leftover:
+                    npk.doc_ids.extend(leftover[:space])
+                    leftover = leftover[space:]
+            if leftover:
+                warnings.append(f"{len(leftover)} sticker(s) exceeded combined pack capacity (120/pack).")
+
+        return AutoSortResponse(
+            packs=new_packs,
+            summary=f"Sorted {len(all_ids)} stickers across {len(req.packs)} pack(s) using '{req.strategy}'.",
+            warnings=warnings,
+            cluster_map=cluster_map,
+        )
+
+    def _rule_distribute(self, req: AutoSortRequest) -> AutoSortResponse:
+        rule_by_pack = {r.short_name: r for r in req.rules}
+        original_pack_of: dict[str, str] = {}
+        original_pos_of: dict[str, int] = {}
+        all_ids: list[str] = []
+        for p in req.packs:
+            for idx, did in enumerate(p.doc_ids):
+                original_pack_of[did] = p.short_name
+                original_pos_of[did] = idx
+                all_ids.append(did)
+
+        buckets: dict[str, list[str]] = {p.short_name: [] for p in req.packs}
+        caps: dict[str, int] = {
+            p.short_name: min(120, rule_by_pack[p.short_name].max_capacity if p.short_name in rule_by_pack else 120)
+            for p in req.packs
+        }
+        assigned: set[str] = set()
+        warnings: list[str] = []
+
+        def meta(did: str) -> dict[str, Any]:
+            return self._meta_cache.get(did, {})
+
+        # Priority 1: Strict rules (white_bg_only, no_text_only, text_only)
+        strict_order = ["white_bg_only", "no_text_only", "text_only"]
+        for rule_name in strict_order:
+            for p in req.packs:
+                r = rule_by_pack.get(p.short_name)
+                if not r or r.rule != rule_name:
+                    continue
+                candidates = []
+                for did in all_ids:
+                    if did in assigned:
+                        continue
+                    m = meta(did)
+                    if rule_name == "white_bg_only" and m.get("background_type") == "white":
+                        candidates.append(did)
+                    elif rule_name == "no_text_only" and not m.get("has_text", False):
+                        candidates.append(did)
+                    elif rule_name == "text_only" and m.get("has_text", False):
+                        candidates.append(did)
+                # Prefer stickers already in this pack to minimize moves
+                candidates.sort(key=lambda d: (0 if original_pack_of[d] == p.short_name else 1, original_pos_of[d]))
+                take = candidates[: caps[p.short_name]]
+                buckets[p.short_name].extend(take)
+                assigned.update(take)
+
+        # Priority 2: prioritize_transparent
+        for p in req.packs:
+            r = rule_by_pack.get(p.short_name)
+            if not r or r.rule != "prioritize_transparent":
+                continue
+            rem = [d for d in all_ids if d not in assigned]
+            # First keep transparent stickers already in this pack, then other transparent, then existing non-transparent
+            rem.sort(
+                key=lambda d: (
+                    0 if meta(d).get("background_type") == "transparent" else 1,
+                    0 if original_pack_of[d] == p.short_name else 1,
+                    original_pos_of[d],
+                )
+            )
+            space = caps[p.short_name] - len(buckets[p.short_name])
+            take = rem[:space]
+            buckets[p.short_name].extend(take)
+            assigned.update(take)
+
+        # Priority 3: keep_order packs get their remaining original stickers first
+        for p in req.packs:
+            r = rule_by_pack.get(p.short_name)
+            rule_name = r.rule if r else "keep_order"
+            if rule_name not in ("keep_order", "overflow"):
+                continue
+            orig_here = [d for d in p.doc_ids if d not in assigned]
+            space = caps[p.short_name] - len(buckets[p.short_name])
+            take = orig_here[:space]
+            buckets[p.short_name].extend(take)
+            assigned.update(take)
+
+        # Priority 4: Place any remaining unassigned stickers into packs with space (preferring non-strict packs)
+        leftover = [d for d in all_ids if d not in assigned]
+        non_strict = [
+            p.short_name
+            for p in req.packs
+            if (rule_by_pack.get(p.short_name).rule if p.short_name in rule_by_pack else "keep_order")
+            in ("keep_order", "prioritize_transparent", "overflow")
+        ]
+        for slug in non_strict:
+            space = caps[slug] - len(buckets[slug])
+            if space > 0 and leftover:
+                buckets[slug].extend(leftover[:space])
+                assigned.update(leftover[:space])
+                leftover = leftover[space:]
+
+        if leftover:
+            warnings.append(
+                f"{len(leftover)} sticker(s) couldn't fit strict rules + capacity; placed into available slots."
+            )
+            for p in req.packs:
+                space = caps[p.short_name] - len(buckets[p.short_name])
+                if space > 0 and leftover:
+                    buckets[p.short_name].extend(leftover[:space])
+                    leftover = leftover[space:]
+
+        out_packs = [AutoSortPackInput(short_name=p.short_name, doc_ids=buckets[p.short_name]) for p in req.packs]
+        return AutoSortResponse(
+            packs=out_packs,
+            summary=f"Distributed {len(all_ids)} stickers across {len(req.packs)} packs using custom pack rules.",
+            warnings=warnings,
+        )
+
+
+analysis_service = AnalysisService()
