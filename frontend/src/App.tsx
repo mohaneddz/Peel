@@ -589,7 +589,66 @@ export function App() {
     return s;
   }, [dupGroups]);
 
-  const pendingChangeCount = modifiedSet.size + removedDocIds.length;
+  const pendingChangeCount = useMemo(() => {
+    let moves = 0;
+    let copies = 0;
+    let emojiEdits = 0;
+    let reorders = 0;
+
+    const livePackMap = new Map(livePacks.map((p) => [p.short_name, p]));
+
+    for (const p of packs) {
+      const livePack = livePackMap.get(p.short_name);
+      const liveIds = livePack ? livePack.stickers.map((s) => s.doc_id) : [];
+      const liveIndexMap = new Map(liveIds.map((id, idx) => [id, idx]));
+
+      // Track target sequence of stickers that already existed in this pack (or were moved into it)
+      const seq: number[] = [];
+      let nextNewIdx = liveIds.length;
+
+      for (const s of p.stickers) {
+        if (s.is_copy) {
+          copies += 1;
+          seq.push(nextNewIdx++);
+          continue;
+        }
+        const orig = liveLookup.get(s.doc_id);
+        if (!orig) {
+          moves += 1;
+          seq.push(nextNewIdx++);
+        } else {
+          if (orig.packSlug !== p.short_name) {
+            moves += 1;
+            seq.push(nextNewIdx++);
+          } else {
+            const li = liveIndexMap.get(s.doc_id);
+            if (li !== undefined) seq.push(li);
+          }
+          if (orig.emojis !== s.emojis.join('') || orig.keywords !== s.keywords.join(',')) {
+            emojiEdits += 1;
+          }
+        }
+      }
+
+      // Compute exact LIS move count for this pack (matches ApplyModal & Telegram backend)
+      if (seq.length > 1) {
+        const tails: number[] = [];
+        for (const val of seq) {
+          let lo = 0;
+          let hi = tails.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (tails[mid] < val) lo = mid + 1;
+            else hi = mid;
+          }
+          tails[lo] = val;
+        }
+        reorders += seq.length - tails.length;
+      }
+    }
+
+    return moves + copies + reorders + emojiEdits + removedDocIds.length;
+  }, [packs, livePacks, liveLookup, removedDocIds.length]);
 
   const matchesFilter = useCallback(
     (s: StickerItem, packTitle: string): boolean => {
