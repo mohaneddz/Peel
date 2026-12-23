@@ -90,6 +90,33 @@ const CLUSTER_COLORS = [
 
 const LS_PREFS = 'peel_prefs_v2';
 const LS_DRAFT = 'peel_draft_v2';
+const LS_LOADED_PACKS = 'peel_loaded_packs_v1';
+
+function getSavedPackSlugs(userId?: number): string[] {
+  try {
+    const key = userId ? `${LS_LOADED_PACKS}_${userId}` : LS_LOADED_PACKS;
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePackSlugs(slugs: string[], userId?: number): void {
+  try {
+    const key = userId ? `${LS_LOADED_PACKS}_${userId}` : LS_LOADED_PACKS;
+    const unique = Array.from(new Set(slugs.filter(Boolean)));
+    if (unique.length > 0) {
+      localStorage.setItem(key, JSON.stringify(unique));
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 type NavSection = 'library' | 'board' | 'duplicates' | 'organize' | 'edited' | 'favourites' | 'collection' | 'pack';
 
@@ -243,12 +270,20 @@ export function App() {
         if (res.connected) {
           api.listPacks().then((p) => {
             setAvailablePacks(p);
-            setShowPackSelector(true);
+            const savedSlugs = getSavedPackSlugs(res.user?.id);
+            const availableSet = new Set(p.map((item) => item.short_name));
+            const validSaved = savedSlugs.filter((s) => availableSet.has(s));
+            if (validSaved.length > 0) {
+              void handleLoadPacks(validSaved, false, res.user?.id);
+            } else {
+              setShowPackSelector(true);
+            }
           });
         }
       })
       .catch(() => setAuth({ connected: false, mode: 'none', needs_password: false }))
       .finally(() => setCheckingAuth(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleConnected = async (status: AuthStatusResponse) => {
@@ -256,7 +291,14 @@ export function App() {
     try {
       const list = await api.listPacks();
       setAvailablePacks(list);
-      setShowPackSelector(true);
+      const savedSlugs = getSavedPackSlugs(status.user?.id);
+      const availableSet = new Set(list.map((item) => item.short_name));
+      const validSaved = savedSlugs.filter((s) => availableSet.has(s));
+      if (validSaved.length > 0) {
+        await handleLoadPacks(validSaved, false, status.user?.id);
+      } else {
+        setShowPackSelector(true);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to list packs');
     }
@@ -371,10 +413,14 @@ export function App() {
     [applyThumbMap]
   );
 
-  const handleLoadPacks = async (shortNames: string[], forceRefresh = false) => {
+  const handleLoadPacks = async (shortNames: string[], forceRefresh = false, explicitUserId?: number) => {
     setLoadingPacks(true);
     try {
       const loaded = await api.loadPacks(shortNames, forceRefresh);
+      savePackSlugs(
+        loaded.map((p) => p.short_name),
+        explicitUserId ?? auth?.user?.id
+      );
       setLivePacks(clonePacks(loaded));
       setPacks(clonePacks(loaded));
       setRemovedDocIds([]);
@@ -416,6 +462,16 @@ export function App() {
       setLoadingPacks(false);
     }
   };
+
+  // Keep loaded pack selection persisted across reloads (including newly created/imported/deleted packs)
+  useEffect(() => {
+    if (auth?.connected && packs.length > 0) {
+      savePackSlugs(
+        packs.map((p) => p.short_name),
+        auth.user?.id
+      );
+    }
+  }, [auth?.connected, auth?.user?.id, packs]);
 
   const handleRefreshSinglePack = async (shortName: string) => {
     const [fresh] = await api.loadPacks([shortName], true);
