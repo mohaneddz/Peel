@@ -5,6 +5,7 @@ import {
   Loader2,
   Palette,
   SlidersHorizontal,
+  Smile,
   Sparkles,
   Type,
   Wand2,
@@ -62,6 +63,12 @@ const STRATEGIES: {
     icon: <Type className="w-4 h-4 text-amber-400" />,
   },
   {
+    id: 'emotion',
+    name: 'Emotion & Vibe (Emoji)',
+    desc: 'Groups by emotional tone (laughing, love, shock, cool, angry, sad, thinking) and similarity-chains each group.',
+    icon: <Smile className="w-4 h-4 text-[#D7FA79]" />,
+  },
+  {
     id: 'rule_distribute',
     name: 'Rule-Based Pack Organizer',
     desc: 'Assign rules per pack (e.g. White BG only, No Text only, Prioritize Transparent) and auto-route across packs!',
@@ -107,6 +114,7 @@ export const AutoSortModal: React.FC<AutoSortModalProps> = ({
         packs: packs.map((p) => ({
           short_name: p.short_name,
           doc_ids: p.stickers.map((s) => s.doc_id),
+          emojis_by_doc: Object.fromEntries(p.stickers.map((s) => [s.doc_id, s.emojis])),
         })),
         strategy,
         scope,

@@ -1,7 +1,7 @@
 import React from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Star } from 'lucide-react';
 import type { StickerAnalysis, StickerItem } from '../types';
 
 interface StickerTileProps {
@@ -12,10 +12,13 @@ interface StickerTileProps {
   isInspected: boolean;
   isModified: boolean;
   isDuplicate: boolean;
+  isFavourite: boolean;
   clusterColor?: string;
   tileSize?: number;
   compact?: boolean;
   onClick: (e: React.MouseEvent) => void;
+  onDoubleClick?: () => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
   onToggleSelect: (e: React.MouseEvent) => void;
 }
 
@@ -26,7 +29,7 @@ const BG_PILL: Record<string, { label: string; cls: string }> = {
   colored: { label: 'CL', cls: 'bg-[#5B2A86] text-[#F3D9FF]' },
 };
 
-export const StickerTile: React.FC<StickerTileProps> = ({
+export const StickerTile: React.FC<StickerTileProps> = React.memo(({
   sticker,
   index,
   analysis,
@@ -34,14 +37,18 @@ export const StickerTile: React.FC<StickerTileProps> = ({
   isInspected,
   isModified,
   isDuplicate,
+  isFavourite,
   clusterColor,
   tileSize,
   compact = false,
   onClick,
+  onDoubleClick,
+  onContextMenu,
   onToggleSelect,
 }) => {
+  const dragKey = sticker.instance_id || sticker.doc_id;
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: sticker.doc_id,
+    id: dragKey,
     data: { pack: sticker.pack_short_name },
   });
 
@@ -50,6 +57,8 @@ export const StickerTile: React.FC<StickerTileProps> = ({
     transition,
     width: tileSize ? `${tileSize}px` : undefined,
     opacity: isDragging ? 0.3 : 1,
+    contentVisibility: 'auto',
+    containIntrinsicSize: tileSize ? `${tileSize}px ${tileSize + 24}px` : '110px 134px',
   };
 
   const bgInfo = analysis ? BG_PILL[analysis.background_type] : undefined;
@@ -61,6 +70,8 @@ export const StickerTile: React.FC<StickerTileProps> = ({
       {...attributes}
       {...listeners}
       onClick={onClick}
+      onDoubleClick={onDoubleClick}
+      onContextMenu={onContextMenu}
       className={`group relative rounded-2xl transition-all duration-150 select-none cursor-grab active:cursor-grabbing flex flex-col overflow-hidden ${
         isSelected
           ? 'ring-2 ring-[#D7FA79] bg-[#181A14] shadow-[0_0_20px_rgba(215,250,121,0.16)]'
@@ -69,7 +80,6 @@ export const StickerTile: React.FC<StickerTileProps> = ({
             : 'ring-1 ring-white/[0.06] bg-[#141418] hover:ring-white/[0.18]'
       }`}
     >
-      {/* Artwork area */}
       <div
         className={`relative w-full aspect-square checkerboard-subtle flex items-center justify-center overflow-hidden ${
           compact ? 'p-1.5' : 'p-2'
@@ -82,7 +92,7 @@ export const StickerTile: React.FC<StickerTileProps> = ({
           />
         )}
 
-        {/* Top-right selection corner check (exact Peel lime corner badge!) */}
+        {/* Top-right selection check */}
         <button
           type="button"
           onPointerDown={(e) => e.stopPropagation()}
@@ -90,7 +100,7 @@ export const StickerTile: React.FC<StickerTileProps> = ({
             e.stopPropagation();
             onToggleSelect(e);
           }}
-          title="Select sticker"
+          title="Select sticker (Shift+Click for range)"
           className={`absolute top-1.5 right-1.5 z-20 w-5 h-5 rounded-md flex items-center justify-center transition-all cursor-pointer ${
             isSelected
               ? 'bg-[#D7FA79] text-[#141512] shadow-md scale-100 opacity-100'
@@ -100,9 +110,17 @@ export const StickerTile: React.FC<StickerTileProps> = ({
           <Check className="w-3.5 h-3.5 stroke-[3]" />
         </button>
 
-        {/* Text "T" badge or Modified / Duplicate indicators */}
+        {/* Top-left indicators */}
         <div className="absolute top-1.5 left-1.5 z-10 flex items-center gap-1">
-          {isModified && (
+          {isFavourite && (
+            <Star className="w-3.5 h-3.5 fill-[#D7FA79] text-[#D7FA79] drop-shadow" />
+          )}
+          {sticker.is_copy && (
+            <span className="px-1 rounded bg-sky-500 text-white text-[8px] font-black">
+              COPY
+            </span>
+          )}
+          {isModified && !sticker.is_copy && (
             <span
               title="Edited in draft"
               className="w-2 h-2 rounded-full bg-[#D7FA79] ring-2 ring-black/70"
@@ -111,7 +129,7 @@ export const StickerTile: React.FC<StickerTileProps> = ({
           {isDuplicate && (
             <span
               title="Duplicate / near-duplicate"
-              className="w-4.5 h-4.5 rounded-full bg-rose-500 text-white flex items-center justify-center shadow"
+              className="w-4 h-4 rounded-full bg-rose-500 text-white flex items-center justify-center shadow"
             >
               <Copy className="w-2.5 h-2.5" />
             </span>
@@ -119,12 +137,19 @@ export const StickerTile: React.FC<StickerTileProps> = ({
           {analysis?.has_text && (
             <span
               title={analysis.detected_text ? `OCR: "${analysis.detected_text}"` : 'Has Text'}
-              className="w-4.5 h-4.5 rounded-full bg-amber-400 text-[#141512] text-[9px] font-black flex items-center justify-center shadow"
+              className="w-4 h-4 rounded-full bg-amber-400 text-[#141512] text-[9px] font-black flex items-center justify-center shadow"
             >
               T
             </span>
           )}
         </div>
+
+        {/* Video / Animated corner badge */}
+        {(sticker.is_video || sticker.is_animated) && (
+          <span className="absolute bottom-1 right-1 z-10 px-1 py-[1px] rounded bg-black/70 text-[8px] font-mono-code font-bold text-[#D7FA79]">
+            {sticker.is_video ? 'VID' : 'ANIM'}
+          </span>
+        )}
 
         <img
           src={sticker.preview_url}
@@ -135,7 +160,7 @@ export const StickerTile: React.FC<StickerTileProps> = ({
         />
       </div>
 
-      {/* Crisp Peel footer strip (#1 · emoji · CL/WH/DK/TR) */}
+      {/* Peel footer strip */}
       <div className="h-6 px-2 bg-[#0E0E11] border-t border-white/[0.04] flex items-center justify-between gap-1">
         <span className="font-mono-code text-[10px] text-[#9C9E96] tabular-nums">
           #{index + 1}
@@ -157,4 +182,4 @@ export const StickerTile: React.FC<StickerTileProps> = ({
       </div>
     </div>
   );
-};
+});

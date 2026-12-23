@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Loader2, Search, Sparkles, X } from 'lucide-react';
-import type { PackSummary } from '../types';
+import { Check, Link2, Loader2, Search, Sparkles, X } from 'lucide-react';
+import { api } from '../api';
+import type { LoadedPack, PackSummary } from '../types';
 import { PeelCrownDoodle } from './PeelBrand';
 
 interface PackSelectorModalProps {
@@ -8,6 +9,7 @@ interface PackSelectorModalProps {
   initialSelected: string[];
   loading: boolean;
   onLoad: (shortNames: string[]) => void;
+  onImportedPack: (pack: LoadedPack) => void;
   onClose?: () => void;
 }
 
@@ -43,10 +45,30 @@ export const PackSelectorModal: React.FC<PackSelectorModalProps> = ({
   initialSelected,
   loading,
   onLoad,
+  onImportedPack,
   onClose,
 }) => {
   const [selected, setSelected] = useState<string[]>(initialSelected);
   const [query, setQuery] = useState('');
+  const [importUrl, setImportUrl] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  const handleImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importUrl.trim()) return;
+    setImportError(null);
+    setImporting(true);
+    try {
+      const loaded = await api.importPack(importUrl.trim());
+      onImportedPack(loaded);
+      setImportUrl('');
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Import failed');
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const regularPacks = useMemo(() => packs.filter((p) => !p.is_emojis), [packs]);
 
@@ -100,26 +122,50 @@ export const PackSelectorModal: React.FC<PackSelectorModalProps> = ({
           )}
         </div>
 
-        <div className="px-6 pb-4 flex items-center gap-2.5">
-          <div className="relative flex-1">
-            <Search className="w-3.5 h-3.5 text-[#8A8C84] absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search your packs..."
-              className="w-full pl-9 pr-4 py-2 rounded-xl bg-[#0B0B0D] border border-white/[0.08] text-xs text-white placeholder:text-[#7A7C74] focus:outline-none focus:border-[#D7FA79]/70 transition"
-            />
+        <div className="px-6 pb-3 space-y-2.5">
+          <div className="flex items-center gap-2.5">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-[#8A8C84] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search your packs..."
+                className="w-full pl-9 pr-4 py-2 rounded-xl bg-[#0B0B0D] border border-white/[0.08] text-xs text-white placeholder:text-[#7A7C74] focus:outline-none focus:border-[#D7FA79]/70 transition"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setSelected(allVisibleSelected ? [] : filtered.map((p) => p.short_name))
+              }
+              className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] text-xs text-[#E2E4DC] font-semibold transition cursor-pointer"
+            >
+              {allVisibleSelected ? 'Deselect All' : 'Select All'}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              setSelected(allVisibleSelected ? [] : filtered.map((p) => p.short_name))
-            }
-            className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] text-xs text-[#E2E4DC] font-semibold transition cursor-pointer"
-          >
-            {allVisibleSelected ? 'Deselect All' : 'Select All'}
-          </button>
+
+          <form onSubmit={handleImport} className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Link2 className="w-3.5 h-3.5 text-[#D7FA79] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={importUrl}
+                onChange={(e) => setImportUrl(e.target.value)}
+                placeholder="Import any pack via URL (t.me/addstickers/pack_name)..."
+                className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-[#0B0B0D] border border-white/[0.08] text-xs text-white placeholder:text-[#7A7C74] focus:outline-none focus:border-[#D7FA79]/70"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={importing || !importUrl.trim()}
+              className="px-3.5 py-1.5 rounded-xl bg-white/[0.07] hover:bg-[#D7FA79] hover:text-[#141512] disabled:opacity-40 text-xs font-bold text-white flex items-center gap-1.5 transition cursor-pointer"
+            >
+              {importing && <Loader2 className="w-3 h-3 animate-spin" />}
+              Import URL
+            </button>
+          </form>
+          {importError && <div className="text-[11px] text-rose-400">{importError}</div>}
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 pb-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">

@@ -15,23 +15,29 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   Ban,
+  Bookmark,
   Check,
   Clock,
   Columns3,
   Copy,
+  CopyPlus,
   FolderInput,
+  History,
   Layers,
   LayoutGrid,
   Loader2,
   LogOut,
+  MoreHorizontal,
   Plus,
   Redo2,
   RotateCcw,
   ScanSearch,
   Search,
   Send,
+  Settings2,
   Smile,
   Square,
+  Star,
   Trash2,
   Type,
   Undo2,
@@ -44,7 +50,9 @@ import { AuthScreen } from './components/AuthScreen';
 import { AutoSortModal } from './components/AutoSortModal';
 import { BoardColumn } from './components/BoardColumn';
 import { DuplicatesModal } from './components/DuplicatesModal';
+import { FullPreviewModal } from './components/FullPreviewModal';
 import { InspectorPanel } from './components/InspectorPanel';
+import { PackActionsModal } from './components/PackActionsModal';
 import { PackSelectorModal } from './components/PackSelectorModal';
 import {
   PeelCornerPeek,
@@ -52,6 +60,7 @@ import {
   PeelLogo,
   PeelMascotWatermark,
 } from './components/PeelBrand';
+import { StickerContextMenu } from './components/StickerContextMenu';
 import { StickerTile } from './components/StickerTile';
 import type {
   AuthStatusResponse,
@@ -62,6 +71,7 @@ import type {
   PackSummary,
   StickerAnalysis,
   StickerItem,
+  StudioStateResponse,
 } from './types';
 
 const CLUSTER_COLORS = [
@@ -69,7 +79,10 @@ const CLUSTER_COLORS = [
   '#fb7185', '#a78bfa', '#2dd4bf', '#f97316', '#c084fc',
 ];
 
-type NavSection = 'library' | 'board' | 'edited' | 'pack';
+const LS_PREFS = 'peel_prefs_v2';
+const LS_DRAFT = 'peel_draft_v2';
+
+type NavSection = 'library' | 'board' | 'edited' | 'favourites' | 'collection' | 'pack';
 
 function clonePacks(packs: LoadedPack[]): LoadedPack[] {
   return packs.map((p) => ({
@@ -82,7 +95,17 @@ function clonePacks(packs: LoadedPack[]): LoadedPack[] {
   }));
 }
 
+function loadPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(LS_PREFS) || '{}');
+  } catch {
+    return {};
+  }
+}
+
 export function App() {
+  const initialPrefs = useMemo(() => loadPrefs(), []);
+
   const [auth, setAuth] = useState<AuthStatusResponse | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
@@ -96,27 +119,51 @@ export function App() {
   const [removedDocIds, setRemovedDocIds] = useState<string[]>([]);
   const [historyPast, setHistoryPast] = useState<{ packs: LoadedPack[]; removed: string[] }[]>([]);
   const [historyFuture, setHistoryFuture] = useState<{ packs: LoadedPack[]; removed: string[] }[]>([]);
+  const [savedDraftBanner, setSavedDraftBanner] = useState<{
+    packs: LoadedPack[];
+    removed: string[];
+  } | null>(null);
+
+  // Local Studio State (Favourites, Virtual Collections, Retained Duplicates)
+  const [studioState, setStudioState] = useState<StudioStateResponse>({
+    favourites: [],
+    collections: [],
+    retained_duplicates: [],
+  });
+  const [newCollectionName, setNewCollectionName] = useState('');
+  const [creatingCol, setCreatingCol] = useState(false);
 
   // Analysis, duplicates & clusters
   const [analysisMap, setAnalysisMap] = useState<Record<string, StickerAnalysis>>({});
-  const [analyzing, setAnalyzing] = useState(false);
+  const [analysisProgress, setAnalysisProgress] = useState<{ done: number; total: number } | null>(null);
   const [dupGroups, setDupGroups] = useState<DuplicateGroup[]>([]);
   const [clusterMap, setClusterMap] = useState<Record<string, number>>({});
 
-  // Navigation & UI state
-  const [navSection, setNavSection] = useState<NavSection>('library');
+  // Persistent UI & Layout Preferences
+  const [navSection, setNavSection] = useState<NavSection>(initialPrefs.navSection || 'library');
   const [focusedPackSlug, setFocusedPackSlug] = useState<string | null>(null);
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterMode, setFilterMode] = useState<FilterMode>('all');
-  const [tileSize, setTileSize] = useState(112);
+  const [filterMode, setFilterMode] = useState<FilterMode>(initialPrefs.filterMode || 'all');
+  const [tileSize, setTileSize] = useState<number>(initialPrefs.tileSize || 112);
+  const [columnWidths, setColumnWidths] = useState<Record<string, number>>(initialPrefs.columnWidths || {});
+  const [collapsedCols, setCollapsedCols] = useState<Record<string, boolean>>(initialPrefs.collapsedCols || {});
 
+  // Selection, Inspection, Preview, Context Menu, Modals
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
   const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; key: string } | null>(null);
 
+  const [packActionTarget, setPackActionTarget] = useState<{
+    pack: LoadedPack | null;
+    tab?: 'manage' | 'duplicate' | 'merge' | 'split' | 'create' | 'delete';
+  } | null>(null);
   const [showDuplicates, setShowDuplicates] = useState(false);
   const [showAutoSort, setShowAutoSort] = useState(false);
-  const [showApply, setShowApply] = useState(false);
+  const [applyModalTab, setApplyModalTab] = useState<'sync' | 'backups' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -126,7 +173,21 @@ export function App() {
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3600);
   }, []);
 
+  // Persist UI preferences
   useEffect(() => {
+    try {
+      localStorage.setItem(
+        LS_PREFS,
+        JSON.stringify({ navSection: navSection === 'pack' || navSection === 'collection' ? 'library' : navSection, filterMode, tileSize, columnWidths, collapsedCols })
+      );
+    } catch {
+      // ignore
+    }
+  }, [navSection, filterMode, tileSize, columnWidths, collapsedCols]);
+
+  // Initial auth & studio state check
+  useEffect(() => {
+    api.getStudioState().then(setStudioState).catch(() => {});
     api
       .authStatus()
       .then((res) => {
@@ -163,27 +224,32 @@ export function App() {
     setInspectedId(null);
   };
 
+  // Chunked non-blocking background analysis
   const runAnalysis = useCallback(async (docIds: string[]) => {
-    if (!docIds.length) return;
-    setAnalyzing(true);
+    const unique = Array.from(new Set(docIds));
+    if (!unique.length) return;
+    setAnalysisProgress({ done: 0, total: unique.length });
+    const chunkSize = 40;
     try {
-      const [res, dups] = await Promise.all([
-        api.analyze(docIds, true),
-        api.findDuplicates(docIds, 0.86),
-      ]);
-      setAnalysisMap((prev) => ({ ...prev, ...res }));
-      setDupGroups(dups);
+      for (let i = 0; i < unique.length; i += chunkSize) {
+        const batch = unique.slice(i, i + chunkSize);
+        const res = await api.analyze(batch, true);
+        setAnalysisMap((prev) => ({ ...prev, ...res }));
+        setAnalysisProgress({ done: Math.min(i + batch.length, unique.length), total: unique.length });
+      }
+      const dups = await api.findDuplicates(unique, 0.86, false);
+      setDupGroups(dups.filter((g) => !g.is_retained));
     } catch {
       // ignore
     } finally {
-      setAnalyzing(false);
+      setAnalysisProgress(null);
     }
   }, []);
 
-  const handleLoadPacks = async (shortNames: string[]) => {
+  const handleLoadPacks = async (shortNames: string[], forceRefresh = false) => {
     setLoadingPacks(true);
     try {
-      const loaded = await api.loadPacks(shortNames);
+      const loaded = await api.loadPacks(shortNames, forceRefresh);
       setLivePacks(clonePacks(loaded));
       setPacks(clonePacks(loaded));
       setRemovedDocIds([]);
@@ -194,6 +260,21 @@ export function App() {
       setClusterMap({});
       if (loaded.length > 0) setFocusedPackSlug(loaded[0].short_name);
       setShowPackSelector(false);
+
+      // Check for matching auto-saved local draft
+      try {
+        const savedRaw = localStorage.getItem(LS_DRAFT);
+        if (savedRaw) {
+          const saved = JSON.parse(savedRaw);
+          const loadedKey = shortNames.slice().sort().join(',');
+          if (saved.key === loadedKey && Array.isArray(saved.packs)) {
+            setSavedDraftBanner({ packs: saved.packs, removed: saved.removed || [] });
+          }
+        }
+      } catch {
+        // ignore
+      }
+
       const allIds = loaded.flatMap((p) => p.stickers.map((s) => s.doc_id));
       showToast(`Loaded ${loaded.length} pack${loaded.length === 1 ? '' : 's'} (${allIds.length} stickers)`);
       runAnalysis(allIds);
@@ -204,12 +285,27 @@ export function App() {
     }
   };
 
+  const handleRefreshSinglePack = async (shortName: string) => {
+    const [fresh] = await api.loadPacks([shortName], true);
+    if (!fresh) return;
+    setLivePacks((prev) => prev.map((p) => (p.short_name === shortName ? clonePacks([fresh])[0] : p)));
+    setPacks((prev) => prev.map((p) => (p.short_name === shortName ? clonePacks([fresh])[0] : p)));
+    runAnalysis(fresh.stickers.map((s) => s.doc_id));
+    showToast(`Refreshed "${fresh.title}"`);
+  };
+
   const commitDraft = useCallback(
     (nextPacks: LoadedPack[], nextRemoved: string[] = removedDocIds) => {
       setHistoryPast((prev) => [...prev.slice(-29), { packs: clonePacks(packs), removed: [...removedDocIds] }]);
       setHistoryFuture([]);
       setPacks(nextPacks);
       setRemovedDocIds(nextRemoved);
+      try {
+        const key = nextPacks.map((p) => p.short_name).sort().join(',');
+        localStorage.setItem(LS_DRAFT, JSON.stringify({ key, packs: nextPacks, removed: nextRemoved }));
+      } catch {
+        // ignore quota
+      }
     },
     [packs, removedDocIds]
   );
@@ -232,34 +328,23 @@ export function App() {
     setRemovedDocIds(next.removed);
   }, [historyFuture, packs, removedDocIds]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        handleRedo();
-      } else if (e.key === 'Escape') {
-        setSelectedIds([]);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [handleUndo, handleRedo]);
-
+  // Derived lookups
   const allDocIds = useMemo(
-    () => packs.flatMap((p) => p.stickers.map((s) => s.doc_id)),
+    () => Array.from(new Set(packs.flatMap((p) => p.stickers.map((s) => s.doc_id)))),
     [packs]
   );
+
+  const favSet = useMemo(() => new Set(studioState.favourites), [studioState.favourites]);
 
   const stickerLookup = useMemo(() => {
     const m = new Map<string, { sticker: StickerItem; packTitle: string; packSlug: string; index: number }>();
     for (const p of packs) {
       p.stickers.forEach((s, idx) => {
-        m.set(s.doc_id, { sticker: s, packTitle: p.title, packSlug: p.short_name, index: idx });
+        const key = s.instance_id || s.doc_id;
+        m.set(key, { sticker: s, packTitle: p.title, packSlug: p.short_name, index: idx });
+        if (!m.has(s.doc_id)) {
+          m.set(s.doc_id, { sticker: s, packTitle: p.title, packSlug: p.short_name, index: idx });
+        }
       });
     }
     return m;
@@ -284,6 +369,11 @@ export function App() {
     const set = new Set<string>();
     for (const p of packs) {
       p.stickers.forEach((s, idx) => {
+        const key = s.instance_id || s.doc_id;
+        if (s.is_copy) {
+          set.add(key);
+          return;
+        }
         const orig = liveLookup.get(s.doc_id);
         if (
           !orig ||
@@ -292,7 +382,7 @@ export function App() {
           orig.emojis !== s.emojis.join('') ||
           orig.keywords !== s.keywords.join(',')
         ) {
-          set.add(s.doc_id);
+          set.add(key);
         }
       });
     }
@@ -309,194 +399,16 @@ export function App() {
 
   const pendingChangeCount = modifiedSet.size + removedDocIds.length;
 
-  // DnD
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
-  );
-
-  const findPackOfId = useCallback(
-    (id: string): string | null => {
-      if (id.startsWith('pack:')) return id.slice(5);
-      for (const p of packs) {
-        if (p.stickers.some((s) => s.doc_id === id)) return p.short_name;
-      }
-      return null;
-    },
-    [packs]
-  );
-
-  const handleDragStart = (event: DragStartEvent) => {
-    setActiveDragId(String(event.active.id));
-  };
-
-  const handleDragOver = (event: DragOverEvent) => {
-    const { active, over } = event;
-    if (!over) return;
-    const activeId = String(active.id);
-    const overId = String(over.id);
-    const sourceSlug = findPackOfId(activeId);
-    const targetSlug = findPackOfId(overId);
-    if (!sourceSlug || !targetSlug || sourceSlug === targetSlug) return;
-
-    setPacks((prev) => {
-      const next = clonePacks(prev);
-      const srcPack = next.find((p) => p.short_name === sourceSlug);
-      const dstPack = next.find((p) => p.short_name === targetSlug);
-      if (!srcPack || !dstPack) return prev;
-      const srcIdx = srcPack.stickers.findIndex((s) => s.doc_id === activeId);
-      if (srcIdx === -1) return prev;
-      const [moved] = srcPack.stickers.splice(srcIdx, 1);
-      moved.pack_short_name = targetSlug;
-      if (overId.startsWith('pack:')) {
-        dstPack.stickers.push(moved);
-      } else {
-        const dstIdx = dstPack.stickers.findIndex((s) => s.doc_id === overId);
-        if (dstIdx === -1) dstPack.stickers.push(moved);
-        else dstPack.stickers.splice(dstIdx, 0, moved);
-      }
-      return next;
-    });
-  };
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    setActiveDragId(null);
-    if (!over) return;
-    const activeId = String(active.id);
-    const overId = String(over.id);
-    if (activeId === overId) return;
-
-    const sourceSlug = findPackOfId(activeId);
-    const targetSlug = findPackOfId(overId);
-    if (!sourceSlug || !targetSlug) return;
-
-    if (sourceSlug === targetSlug && !overId.startsWith('pack:')) {
-      const next = clonePacks(packs);
-      const pack = next.find((p) => p.short_name === sourceSlug);
-      if (!pack) return;
-      const oldIdx = pack.stickers.findIndex((s) => s.doc_id === activeId);
-      const newIdx = pack.stickers.findIndex((s) => s.doc_id === overId);
-      if (oldIdx !== -1 && newIdx !== -1 && oldIdx !== newIdx) {
-        pack.stickers = arrayMove(pack.stickers, oldIdx, newIdx);
-        commitDraft(next);
-      }
-    }
-  };
-
-  // Sticker operations
-  const handleSwap = (idA: string, idB: string) => {
-    if (idA === idB) return;
-    const next = clonePacks(packs);
-    let locA: { p: LoadedPack; i: number } | null = null;
-    let locB: { p: LoadedPack; i: number } | null = null;
-    for (const p of next) {
-      const ia = p.stickers.findIndex((s) => s.doc_id === idA);
-      if (ia !== -1) locA = { p, i: ia };
-      const ib = p.stickers.findIndex((s) => s.doc_id === idB);
-      if (ib !== -1) locB = { p, i: ib };
-    }
-    if (!locA || !locB) return;
-    const stA = locA.p.stickers[locA.i];
-    const stB = locB.p.stickers[locB.i];
-    stA.pack_short_name = locB.p.short_name;
-    stB.pack_short_name = locA.p.short_name;
-    locA.p.stickers[locA.i] = stB;
-    locB.p.stickers[locB.i] = stA;
-    commitDraft(next);
-    showToast('Swapped stickers!');
-  };
-
-  const handleMoveToPack = (docIds: string[], targetSlug: string) => {
-    const idSet = new Set(docIds);
-    const next = clonePacks(packs);
-    const target = next.find((p) => p.short_name === targetSlug);
-    if (!target) return;
-    const extracted: StickerItem[] = [];
-    for (const p of next) {
-      if (p.short_name === targetSlug) continue;
-      const kept: StickerItem[] = [];
-      for (const s of p.stickers) {
-        if (idSet.has(s.doc_id)) {
-          s.pack_short_name = targetSlug;
-          extracted.push(s);
-        } else {
-          kept.push(s);
-        }
-      }
-      p.stickers = kept;
-    }
-    if (!extracted.length) return;
-    target.stickers.push(...extracted);
-    commitDraft(next);
-    setSelectedIds([]);
-    showToast(`Moved ${extracted.length} sticker${extracted.length === 1 ? '' : 's'} to ${target.title}`);
-  };
-
-  const handleMoveToPosition = (docId: string, pos1Based: number) => {
-    const next = clonePacks(packs);
-    for (const p of next) {
-      const idx = p.stickers.findIndex((s) => s.doc_id === docId);
-      if (idx !== -1) {
-        const targetIdx = Math.max(0, Math.min(p.stickers.length - 1, pos1Based - 1));
-        if (idx !== targetIdx) {
-          p.stickers = arrayMove(p.stickers, idx, targetIdx);
-          commitDraft(next);
-        }
-        break;
-      }
-    }
-  };
-
-  const handleUpdateMeta = (docId: string, emojis: string[], keywords: string[]) => {
-    const next = clonePacks(packs);
-    for (const p of next) {
-      const st = p.stickers.find((s) => s.doc_id === docId);
-      if (st) {
-        st.emojis = emojis;
-        st.keywords = keywords;
-        commitDraft(next);
-        break;
-      }
-    }
-  };
-
-  const handleRemoveStickers = (docIds: string[]) => {
-    const idSet = new Set(docIds);
-    const next = clonePacks(packs);
-    for (const p of next) {
-      p.stickers = p.stickers.filter((s) => !idSet.has(s.doc_id));
-    }
-    const nextRemoved = Array.from(new Set([...removedDocIds, ...docIds]));
-    commitDraft(next, nextRemoved);
-    setSelectedIds((prev) => prev.filter((id) => !idSet.has(id)));
-    if (inspectedId && idSet.has(inspectedId)) setInspectedId(null);
-    showToast(`Marked ${docIds.length} sticker${docIds.length === 1 ? '' : 's'} for deletion`);
-  };
-
-  const handleApplyAutoSort = (res: AutoSortResponse) => {
-    const allStickers = new Map<string, StickerItem>();
-    for (const p of packs) {
-      for (const s of p.stickers) allStickers.set(s.doc_id, { ...s });
-    }
-    const next: LoadedPack[] = packs.map((p) => {
-      const sorted = res.packs.find((rp) => rp.short_name === p.short_name);
-      const ids = sorted ? sorted.doc_ids : p.stickers.map((s) => s.doc_id);
-      const stickers: StickerItem[] = [];
-      for (const did of ids) {
-        const st = allStickers.get(did);
-        if (st) stickers.push({ ...st, pack_short_name: p.short_name });
-      }
-      return { ...p, stickers };
-    });
-    commitDraft(next);
-    setClusterMap(res.cluster_map || {});
-    showToast(res.summary);
-  };
-
   const matchesFilter = useCallback(
     (s: StickerItem, packTitle: string): boolean => {
+      const key = s.instance_id || s.doc_id;
       const a = analysisMap[s.doc_id];
-      if (navSection === 'edited' && !modifiedSet.has(s.doc_id)) return false;
+      if (navSection === 'edited' && !modifiedSet.has(key)) return false;
+      if (navSection === 'favourites' && !favSet.has(s.doc_id)) return false;
+      if (navSection === 'collection' && activeCollectionId) {
+        const col = studioState.collections.find((c) => c.id === activeCollectionId);
+        if (!col || !col.doc_ids.includes(s.doc_id)) return false;
+      }
       if (filterMode === 'transparent' && a?.background_type !== 'transparent') return false;
       if (filterMode === 'white' && a?.background_type !== 'white') return false;
       if (filterMode === 'dark' && a?.background_type !== 'dark') return false;
@@ -504,7 +416,7 @@ export function App() {
       if (filterMode === 'has_text' && !a?.has_text) return false;
       if (filterMode === 'no_text' && a?.has_text) return false;
       if (filterMode === 'duplicates' && !duplicateDocSet.has(s.doc_id)) return false;
-      if (filterMode === 'modified' && !modifiedSet.has(s.doc_id)) return false;
+      if (filterMode === 'modified' && !modifiedSet.has(key)) return false;
 
       const q = searchQuery.trim().toLowerCase();
       if (!q) return true;
@@ -516,16 +428,9 @@ export function App() {
         s.doc_id.includes(q)
       );
     },
-    [analysisMap, navSection, filterMode, duplicateDocSet, modifiedSet, searchQuery]
+    [analysisMap, navSection, favSet, activeCollectionId, studioState.collections, filterMode, duplicateDocSet, modifiedSet, searchQuery]
   );
 
-  const toggleSelect = (docId: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
-    );
-  };
-
-  // Flat list of visible stickers for Library / Edited / Single-Pack views
   const flatVisibleItems = useMemo(() => {
     const sourcePacks =
       navSection === 'pack' && focusedPackSlug
@@ -541,6 +446,347 @@ export function App() {
     }
     return out;
   }, [packs, navSection, focusedPackSlug, matchesFilter]);
+
+  // Operations
+  const handleMoveToPack = useCallback(
+    (keys: string[], targetSlug: string) => {
+      const keySet = new Set(keys);
+      const next = clonePacks(packs);
+      const target = next.find((p) => p.short_name === targetSlug);
+      if (!target || !target.is_owned) {
+        showToast('Target pack is read-only');
+        return;
+      }
+      const extracted: StickerItem[] = [];
+      for (const p of next) {
+        if (p.short_name === targetSlug) continue;
+        if (!p.is_owned) {
+          // Moving from external pack becomes a copy!
+          for (const s of p.stickers) {
+            const k = s.instance_id || s.doc_id;
+            if (keySet.has(k) || keySet.has(s.doc_id)) {
+              extracted.push({
+                ...s,
+                instance_id: `copy:${crypto.randomUUID().slice(0, 8)}:${s.doc_id}`,
+                is_copy: true,
+                pack_short_name: targetSlug,
+              });
+            }
+          }
+          continue;
+        }
+        const kept: StickerItem[] = [];
+        for (const s of p.stickers) {
+          const k = s.instance_id || s.doc_id;
+          if (keySet.has(k) || keySet.has(s.doc_id)) {
+            s.pack_short_name = targetSlug;
+            extracted.push(s);
+          } else {
+            kept.push(s);
+          }
+        }
+        p.stickers = kept;
+      }
+      if (!extracted.length) return;
+      target.stickers.push(...extracted);
+      commitDraft(next);
+      setSelectedIds([]);
+      showToast(`Moved ${extracted.length} sticker${extracted.length === 1 ? '' : 's'} to ${target.title}`);
+    },
+    [packs, commitDraft, showToast]
+  );
+
+  const handleCopyToPack = useCallback(
+    (keys: string[], targetSlug: string) => {
+      const next = clonePacks(packs);
+      const target = next.find((p) => p.short_name === targetSlug);
+      if (!target || !target.is_owned) {
+        showToast('Target pack is read-only');
+        return;
+      }
+      let count = 0;
+      for (const k of keys) {
+        const info = stickerLookup.get(k);
+        if (!info) continue;
+        target.stickers.push({
+          ...info.sticker,
+          emojis: [...info.sticker.emojis],
+          keywords: [...info.sticker.keywords],
+          instance_id: `copy:${crypto.randomUUID().slice(0, 8)}:${info.sticker.doc_id}`,
+          is_copy: true,
+          pack_short_name: targetSlug,
+        });
+        count += 1;
+      }
+      if (!count) return;
+      commitDraft(next);
+      setSelectedIds([]);
+      showToast(`Copied ${count} sticker${count === 1 ? '' : 's'} into ${target.title}`);
+    },
+    [packs, stickerLookup, commitDraft, showToast]
+  );
+
+  const handleRemoveStickers = useCallback(
+    (keys: string[]) => {
+      const keySet = new Set(keys);
+      const next = clonePacks(packs);
+      const newlyRemoved: string[] = [];
+      for (const p of next) {
+        if (!p.is_owned) continue;
+        p.stickers = p.stickers.filter((s) => {
+          const k = s.instance_id || s.doc_id;
+          if (keySet.has(k) || keySet.has(s.doc_id)) {
+            if (!s.is_copy) newlyRemoved.push(s.doc_id);
+            return false;
+          }
+          return true;
+        });
+      }
+      const nextRemoved = Array.from(new Set([...removedDocIds, ...newlyRemoved]));
+      commitDraft(next, nextRemoved);
+      setSelectedIds((prev) => prev.filter((id) => !keySet.has(id)));
+      if (inspectedId && keySet.has(inspectedId)) setInspectedId(null);
+      showToast(`Marked ${keys.length} sticker${keys.length === 1 ? '' : 's'} for removal`);
+    },
+    [packs, removedDocIds, commitDraft, inspectedId, showToast]
+  );
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !inInput) {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !inInput) {
+        e.preventDefault();
+        handleRedo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && !inInput) {
+        e.preventDefault();
+        setSelectedIds(flatVisibleItems.map((x) => x.sticker.instance_id || x.sticker.doc_id));
+      } else if (e.key === ' ' && !inInput && inspectedId && !previewId) {
+        e.preventDefault();
+        setPreviewId(inspectedId);
+      } else if (e.key === 'Delete' && !inInput && selectedIds.length > 0) {
+        e.preventDefault();
+        handleRemoveStickers(selectedIds);
+      } else if (e.key === 'Escape') {
+        setContextMenu(null);
+        setSelectedIds([]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleUndo, handleRedo, flatVisibleItems, inspectedId, previewId, selectedIds, handleRemoveStickers]);
+
+  // Selection with Shift+Click range support!
+  const handleSelectClick = (key: string, e: React.MouseEvent) => {
+    if (e.shiftKey && lastSelectedId) {
+      const order = flatVisibleItems.map((x) => x.sticker.instance_id || x.sticker.doc_id);
+      const a = order.indexOf(lastSelectedId);
+      const b = order.indexOf(key);
+      if (a !== -1 && b !== -1) {
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        const range = order.slice(lo, hi + 1);
+        setSelectedIds((prev) => Array.from(new Set([...prev, ...range])));
+        return;
+      }
+    }
+    setLastSelectedId(key);
+    setSelectedIds((prev) => (prev.includes(key) ? prev.filter((id) => id !== key) : [...prev, key]));
+  };
+
+  // Multi-Sticker DnD
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+
+  const findPackOfKey = useCallback(
+    (key: string): string | null => {
+      if (key.startsWith('pack:')) return key.slice(5);
+      for (const p of packs) {
+        if (p.stickers.some((s) => (s.instance_id || s.doc_id) === key)) return p.short_name;
+      }
+      return null;
+    },
+    [packs]
+  );
+
+  const handleDragStart = (event: DragStartEvent) => {
+    setActiveDragId(String(event.active.id));
+  };
+
+  const handleDragOver = (event: DragOverEvent) => {
+    const { active, over } = event;
+    if (!over) return;
+    const activeKey = String(active.id);
+    const overKey = String(over.id);
+    // If dragging a multi-selection across packs, handle cleanly in onDragEnd
+    if (selectedIds.length > 1 && selectedIds.includes(activeKey)) return;
+
+    const sourceSlug = findPackOfKey(activeKey);
+    const targetSlug = findPackOfKey(overKey);
+    if (!sourceSlug || !targetSlug || sourceSlug === targetSlug) return;
+
+    setPacks((prev) => {
+      const next = clonePacks(prev);
+      const srcPack = next.find((p) => p.short_name === sourceSlug);
+      const dstPack = next.find((p) => p.short_name === targetSlug);
+      if (!srcPack || !dstPack || !srcPack.is_owned || !dstPack.is_owned) return prev;
+      const srcIdx = srcPack.stickers.findIndex((s) => (s.instance_id || s.doc_id) === activeKey);
+      if (srcIdx === -1) return prev;
+      const [moved] = srcPack.stickers.splice(srcIdx, 1);
+      moved.pack_short_name = targetSlug;
+      if (overKey.startsWith('pack:')) {
+        dstPack.stickers.push(moved);
+      } else {
+        const dstIdx = dstPack.stickers.findIndex((s) => (s.instance_id || s.doc_id) === overKey);
+        if (dstIdx === -1) dstPack.stickers.push(moved);
+        else dstPack.stickers.splice(dstIdx, 0, moved);
+      }
+      return next;
+    });
+  };
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    setActiveDragId(null);
+    if (!over) return;
+    const activeKey = String(active.id);
+    const overKey = String(over.id);
+    if (activeKey === overKey) return;
+
+    const sourceSlug = findPackOfKey(activeKey);
+    const targetSlug = findPackOfKey(overKey);
+    if (!sourceSlug || !targetSlug) return;
+
+    // Multi-sticker drag across packs!
+    if (selectedIds.length > 1 && selectedIds.includes(activeKey) && sourceSlug !== targetSlug) {
+      handleMoveToPack(selectedIds, targetSlug);
+      return;
+    }
+
+    if (sourceSlug === targetSlug && !overKey.startsWith('pack:')) {
+      const next = clonePacks(packs);
+      const pack = next.find((p) => p.short_name === sourceSlug);
+      if (!pack || !pack.is_owned) return;
+      const oldIdx = pack.stickers.findIndex((s) => (s.instance_id || s.doc_id) === activeKey);
+      const newIdx = pack.stickers.findIndex((s) => (s.instance_id || s.doc_id) === overKey);
+      if (oldIdx !== -1 && newIdx !== -1 && oldIdx !== newIdx) {
+        pack.stickers = arrayMove(pack.stickers, oldIdx, newIdx);
+        commitDraft(next);
+      }
+    }
+  };
+
+  const handleSwap = (idA: string, idB: string) => {
+    if (idA === idB) return;
+    const next = clonePacks(packs);
+    let locA: { p: LoadedPack; i: number } | null = null;
+    let locB: { p: LoadedPack; i: number } | null = null;
+    for (const p of next) {
+      const ia = p.stickers.findIndex((s) => (s.instance_id || s.doc_id) === idA);
+      if (ia !== -1) locA = { p, i: ia };
+      const ib = p.stickers.findIndex((s) => (s.instance_id || s.doc_id) === idB);
+      if (ib !== -1) locB = { p, i: ib };
+    }
+    if (!locA || !locB || !locA.p.is_owned || !locB.p.is_owned) {
+      showToast('Both packs must be owned to swap');
+      return;
+    }
+    const stA = locA.p.stickers[locA.i];
+    const stB = locB.p.stickers[locB.i];
+    stA.pack_short_name = locB.p.short_name;
+    stB.pack_short_name = locA.p.short_name;
+    locA.p.stickers[locA.i] = stB;
+    locB.p.stickers[locB.i] = stA;
+    commitDraft(next);
+    showToast('Swapped stickers!');
+  };
+
+  const handleMoveToPosition = (key: string, pos1Based: number) => {
+    const next = clonePacks(packs);
+    for (const p of next) {
+      const idx = p.stickers.findIndex((s) => (s.instance_id || s.doc_id) === key);
+      if (idx !== -1 && p.is_owned) {
+        const targetIdx = Math.max(0, Math.min(p.stickers.length - 1, pos1Based - 1));
+        if (idx !== targetIdx) {
+          p.stickers = arrayMove(p.stickers, idx, targetIdx);
+          commitDraft(next);
+        }
+        break;
+      }
+    }
+  };
+
+  const handleUpdateMeta = (key: string, emojis: string[], keywords: string[]) => {
+    const next = clonePacks(packs);
+    for (const p of next) {
+      const st = p.stickers.find((s) => (s.instance_id || s.doc_id) === key || s.doc_id === key);
+      if (st && p.is_owned) {
+        st.emojis = emojis;
+        st.keywords = keywords;
+        commitDraft(next);
+        break;
+      }
+    }
+  };
+
+  const handleApplyAutoSort = (res: AutoSortResponse) => {
+    const allStickers = new Map<string, StickerItem>();
+    for (const p of packs) {
+      for (const s of p.stickers) allStickers.set(s.doc_id, { ...s });
+    }
+    const next: LoadedPack[] = packs.map((p) => {
+      if (!p.is_owned) return p;
+      const sorted = res.packs.find((rp) => rp.short_name === p.short_name);
+      const ids = sorted ? sorted.doc_ids : p.stickers.map((s) => s.doc_id);
+      const stickers: StickerItem[] = [];
+      for (const did of ids) {
+        const st = allStickers.get(did);
+        if (st) stickers.push({ ...st, pack_short_name: p.short_name });
+      }
+      return { ...p, stickers };
+    });
+    commitDraft(next);
+    setClusterMap(res.cluster_map || {});
+    showToast(res.summary);
+  };
+
+  // Virtual Collections & Favourites handlers
+  const handleToggleFav = async (docId: string) => {
+    const updated = await api.toggleFavourite(docId);
+    setStudioState(updated);
+  };
+
+  const handleCreateCollection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCollectionName.trim()) return;
+    const color = CLUSTER_COLORS[studioState.collections.length % CLUSTER_COLORS.length];
+    const seedDocs = selectedIds
+      .map((k) => stickerLookup.get(k)?.sticker.doc_id)
+      .filter((x): x is string => Boolean(x));
+    const updated = await api.createCollection(newCollectionName.trim(), color, seedDocs);
+    setStudioState(updated);
+    setNewCollectionName('');
+    setCreatingCol(false);
+    showToast(`Created collection "${newCollectionName.trim()}"`);
+  };
+
+  const handleAddToCollection = async (collectionId: string, keys: string[]) => {
+    const col = studioState.collections.find((c) => c.id === collectionId);
+    if (!col) return;
+    const docIds = keys
+      .map((k) => stickerLookup.get(k)?.sticker.doc_id)
+      .filter((x): x is string => Boolean(x));
+    const merged = Array.from(new Set([...col.doc_ids, ...docIds]));
+    const updated = await api.updateCollection(collectionId, { doc_ids: merged });
+    setStudioState(updated);
+    showToast(`Added ${docIds.length} sticker(s) to "${col.name}"`);
+  };
 
   if (checkingAuth) {
     return (
@@ -559,49 +805,73 @@ export function App() {
   const inspectedPack = inspectedInfo
     ? packs.find((p) => p.short_name === inspectedInfo.packSlug) || null
     : null;
+  const previewInfo = previewId ? stickerLookup.get(previewId) : null;
+  const previewPack = previewInfo
+    ? packs.find((p) => p.short_name === previewInfo.packSlug) || null
+    : null;
   const activeDragInfo = activeDragId ? stickerLookup.get(activeDragId) : null;
   const activeFocusedPack =
     navSection === 'pack' && focusedPackSlug
       ? packs.find((p) => p.short_name === focusedPackSlug) || null
       : null;
+  const activeCol =
+    navSection === 'collection' && activeCollectionId
+      ? studioState.collections.find((c) => c.id === activeCollectionId) || null
+      : null;
+
+  const ctxInfo = contextMenu ? stickerLookup.get(contextMenu.key) : null;
+  const ctxPack = ctxInfo ? packs.find((p) => p.short_name === ctxInfo.packSlug) || null : null;
 
   const heroEyebrow =
     navSection === 'board'
       ? 'BOARD'
       : navSection === 'pack'
-        ? 'STICKER PACK'
+        ? activeFocusedPack?.is_owned === false
+          ? 'IMPORTED READ-ONLY PACK'
+          : 'STICKER PACK'
         : navSection === 'edited'
           ? 'DRAFT CHANGES'
-          : 'LIBRARY';
+          : navSection === 'favourites'
+            ? 'VIRTUAL COLLECTION'
+            : navSection === 'collection'
+              ? 'VIRTUAL COLLECTION'
+              : 'LIBRARY';
 
   const heroTitle =
     navSection === 'board'
       ? 'STICKER BOARD'
       : navSection === 'edited'
         ? 'RECENTLY EDITED'
-        : navSection === 'pack' && activeFocusedPack
-          ? activeFocusedPack.title.toUpperCase()
-          : 'ALL STICKERS';
+        : navSection === 'favourites'
+          ? 'FAVOURITES'
+          : navSection === 'collection' && activeCol
+            ? activeCol.name.toUpperCase()
+            : navSection === 'pack' && activeFocusedPack
+              ? activeFocusedPack.title.toUpperCase()
+              : 'ALL STICKERS';
 
   const heroSubtitle =
     navSection === 'board'
-      ? 'Organize, drag, swap and curate across your Telegram sticker packs.'
+      ? 'Drag, swap, resize, collapse and curate across your Telegram sticker packs.'
       : navSection === 'pack' && activeFocusedPack
         ? `${activeFocusedPack.stickers.length} / ${activeFocusedPack.capacity} stickers · @${activeFocusedPack.short_name}`
-        : `${allDocIds.length} stickers across ${packs.length} loaded ${packs.length === 1 ? 'pack' : 'packs'}`;
+        : navSection === 'favourites'
+          ? `${studioState.favourites.length} favourited stickers (local only — never alters Telegram packs)`
+          : navSection === 'collection' && activeCol
+            ? `${activeCol.doc_ids.length} stickers in virtual collection (local only)`
+            : `${allDocIds.length} stickers across ${packs.length} loaded ${packs.length === 1 ? 'pack' : 'packs'}`;
 
   return (
     <div className="h-screen w-full bg-[#0B0B0D] text-[#F4F4F0] flex overflow-hidden">
       {/* LEFT PEEL SIDEBAR */}
-      <aside className="w-[244px] shrink-0 bg-[#0D0D10] border-r border-white/[0.07] flex flex-col justify-between overflow-hidden">
-        <div className="flex flex-col min-h-0 flex-1">
-          {/* Logo Header */}
-          <div className="px-4 pt-5 pb-4">
+      <aside className="w-[248px] shrink-0 bg-[#0D0D10] border-r border-white/[0.07] flex flex-col justify-between overflow-hidden">
+        <div className="flex flex-col min-h-0 flex-1 overflow-y-auto">
+          <div className="px-4 pt-5 pb-4 shrink-0">
             <PeelLogo compact />
           </div>
 
           {/* LIBRARY NAV */}
-          <div className="px-3 space-y-1">
+          <div className="px-3 space-y-1 shrink-0">
             <div className="px-2.5 pb-1 text-[10px] font-mono-code font-semibold tracking-[0.16em] text-[#7A7C74] uppercase">
               Library
             </div>
@@ -616,8 +886,7 @@ export function App() {
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <LayoutGrid className="w-4 h-4" />
-                ALL STICKERS
+                <LayoutGrid className="w-4 h-4" /> ALL STICKERS
               </span>
               <span className="font-mono-code text-[11px] tabular-nums">{allDocIds.length}</span>
             </button>
@@ -632,8 +901,7 @@ export function App() {
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <Columns3 className="w-4 h-4" />
-                STICKER BOARD
+                <Columns3 className="w-4 h-4" /> STICKER BOARD
               </span>
               <span className="font-mono-code text-[11px] tabular-nums">{packs.length}</span>
             </button>
@@ -644,14 +912,11 @@ export function App() {
               className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white flex items-center justify-between transition cursor-pointer"
             >
               <span className="flex items-center gap-2.5">
-                <Copy className="w-4 h-4" />
-                DUPLICATES
+                <Copy className="w-4 h-4" /> DUPLICATES
               </span>
               <span
                 className={`font-mono-code text-[10px] px-1.5 py-0.5 rounded-full tabular-nums ${
-                  duplicateDocSet.size > 0
-                    ? 'bg-white/[0.1] text-[#D7FA79]'
-                    : 'text-[#7A7C74]'
+                  duplicateDocSet.size > 0 ? 'bg-white/[0.1] text-[#D7FA79]' : 'text-[#7A7C74]'
                 }`}
               >
                 {duplicateDocSet.size}
@@ -668,89 +933,197 @@ export function App() {
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <Clock className="w-4 h-4" />
-                RECENTLY EDITED
+                <Clock className="w-4 h-4" /> RECENTLY EDITED
+              </span>
+              <span className="font-mono-code text-[11px] tabular-nums">{pendingChangeCount}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNavSection('favourites')}
+              className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between transition cursor-pointer ${
+                navSection === 'favourites'
+                  ? 'bg-[#D7FA79] text-[#141512]'
+                  : 'text-[#C4C6BC] hover:bg-white/[0.05] hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Star className="w-4 h-4" /> FAVOURITES
               </span>
               <span className="font-mono-code text-[11px] tabular-nums">
-                {pendingChangeCount}
+                {studioState.favourites.length}
               </span>
             </button>
           </div>
 
-          <div className="mx-4 my-3.5 h-px bg-white/[0.07]" />
+          <div className="mx-4 my-3 h-px bg-white/[0.07] shrink-0" />
 
-          {/* YOUR PACKS LIST (with die-cut sticker icons!) */}
-          <div className="px-3 flex-1 min-h-0 flex flex-col">
+          {/* VIRTUAL COLLECTIONS */}
+          <div className="px-3 shrink-0">
+            <div className="px-2 pb-1.5 flex items-center justify-between">
+              <span className="text-[10px] font-mono-code font-bold tracking-[0.16em] text-[#9C9E96] uppercase">
+                Collections
+              </span>
+              <button
+                type="button"
+                onClick={() => setCreatingCol((v) => !v)}
+                title="Create virtual collection (local only)"
+                className="p-1 rounded-md text-[#9C9E96] hover:text-[#D7FA79] hover:bg-white/[0.06] cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {creatingCol && (
+              <form onSubmit={handleCreateCollection} className="px-1 mb-2 flex gap-1">
+                <input
+                  type="text"
+                  autoFocus
+                  value={newCollectionName}
+                  onChange={(e) => setNewCollectionName(e.target.value)}
+                  placeholder="Collection name..."
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-[#0B0B0D] border border-white/[0.12] text-xs text-white focus:outline-none focus:border-[#D7FA79]"
+                />
+                <button
+                  type="submit"
+                  className="px-2 py-1 rounded-lg bg-[#D7FA79] text-[#141512] text-xs font-bold cursor-pointer"
+                >
+                  Add
+                </button>
+              </form>
+            )}
+
+            <div className="space-y-0.5">
+              {studioState.collections.map((col) => {
+                const active = navSection === 'collection' && activeCollectionId === col.id;
+                return (
+                  <div
+                    key={col.id}
+                    className={`group flex items-center rounded-xl transition ${
+                      active ? 'bg-white/[0.09]' : 'hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveCollectionId(col.id);
+                        setNavSection('collection');
+                      }}
+                      className="flex-1 px-2.5 py-1.5 text-left text-xs font-medium flex items-center gap-2 min-w-0 cursor-pointer"
+                    >
+                      <Bookmark className="w-3.5 h-3.5 shrink-0" style={{ color: col.color }} />
+                      <span className="truncate text-[#E2E4DC]">{col.name}</span>
+                      <span className="ml-auto font-mono-code text-[10px] text-[#7A7C74]">
+                        {col.doc_ids.length}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const updated = await api.deleteCollection(col.id);
+                        setStudioState(updated);
+                        if (activeCollectionId === col.id) setNavSection('library');
+                      }}
+                      className="p-1 mr-1 text-[#7A7C74] hover:text-rose-400 opacity-0 group-hover:opacity-100 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="mx-4 my-3 h-px bg-white/[0.07] shrink-0" />
+
+          {/* YOUR PACKS LIST */}
+          <div className="px-3 flex-1 flex flex-col">
             <div className="px-2 pb-2 flex items-center justify-between">
               <span className="text-[10px] font-mono-code font-bold tracking-[0.16em] text-[#F4F4F0] uppercase">
                 Your Packs
               </span>
-              <button
-                type="button"
-                onClick={() => setShowPackSelector(true)}
-                title="Choose / load sticker packs"
-                className="w-6 h-6 rounded-lg bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] flex items-center justify-center transition cursor-pointer shadow-sm"
-              >
-                <Plus className="w-4 h-4 stroke-[2.8]" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPackActionTarget({ pack: null, tab: 'create' })}
+                  title="Create a new Telegram sticker pack"
+                  className="px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[10px] font-bold text-[#C4C6BC] hover:text-white cursor-pointer"
+                >
+                  New
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPackSelector(true)}
+                  title="Load / Import Telegram packs"
+                  className="w-6 h-6 rounded-lg bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] flex items-center justify-center transition cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 stroke-[2.8]" />
+                </button>
+              </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
+            <div className="space-y-1 pr-1 pb-2">
               {packs.map((p) => {
                 const isActive = navSection === 'pack' && focusedPackSlug === p.short_name;
                 const pct = Math.min(100, Math.round((p.stickers.length / p.capacity) * 100));
                 return (
-                  <button
+                  <div
                     key={p.short_name}
-                    type="button"
-                    onClick={() => {
-                      setFocusedPackSlug(p.short_name);
-                      setNavSection('pack');
-                    }}
-                    className={`w-full text-left px-2 py-1.5 rounded-xl border transition flex items-center gap-2.5 cursor-pointer ${
+                    className={`group rounded-xl border transition flex items-center gap-1 pr-1 ${
                       isActive
                         ? 'bg-white/[0.08] border-[#D7FA79]/40'
                         : 'bg-transparent border-transparent hover:bg-white/[0.04]'
                     }`}
                   >
-                    <img
-                      src={`/api/packs/${p.short_name}/icon`}
-                      alt=""
-                      loading="lazy"
-                      className="w-9 h-9 object-contain sticker-cutout shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold text-[#F4F4F0] truncate">
-                        {p.title}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFocusedPackSlug(p.short_name);
+                        setNavSection('pack');
+                      }}
+                      className="flex-1 min-w-0 text-left px-2 py-1.5 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <img
+                        src={p.icon_url || `/api/packs/${p.short_name}/icon`}
+                        alt=""
+                        loading="lazy"
+                        className="w-9 h-9 object-contain sticker-cutout shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-[#F4F4F0] truncate flex items-center gap-1">
+                          <span className="truncate">{p.title}</span>
+                          {!p.is_owned && (
+                            <span className="text-[8px] font-mono-code px-1 rounded bg-white/10 text-[#9C9E96]">
+                              RO
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] font-mono-code text-[#8A8C84] tabular-nums">
+                          {p.stickers.length} / {p.capacity}
+                        </div>
+                        <div className="mt-1 h-[3px] w-full bg-white/[0.08] rounded-full overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#D7FA79]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
                       </div>
-                      <div className="text-[10px] font-mono-code text-[#8A8C84] tabular-nums">
-                        {p.stickers.length} / {p.capacity}
-                      </div>
-                      <div className="mt-1 h-[3px] w-full bg-white/[0.08] rounded-full overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-[#D7FA79]"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  </button>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPackActionTarget({ pack: p, tab: 'manage' })}
+                      title="Pack actions (rename, cover, export, merge, split, delete)"
+                      className="p-1.5 rounded-lg text-[#7A7C74] hover:text-[#D7FA79] hover:bg-white/[0.06] opacity-0 group-hover:opacity-100 transition cursor-pointer"
+                    >
+                      <MoreHorizontal className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 );
               })}
-
-              {packs.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowPackSelector(true)}
-                  className="w-full py-6 px-3 rounded-2xl border border-dashed border-white/[0.12] hover:border-[#D7FA79]/60 text-xs text-[#9C9E96] hover:text-[#D7FA79] transition cursor-pointer"
-                >
-                  + Load your Telegram packs
-                </button>
-              )}
             </div>
           </div>
         </div>
 
-        {/* Bottom Corner Peeking Peel Mascot */}
         <PeelCornerPeek />
       </aside>
 
@@ -783,10 +1156,17 @@ export function App() {
               <Columns3 className="w-3.5 h-3.5 text-[#D7FA79]" />
               Board
             </button>
+            <button
+              type="button"
+              onClick={() => setApplyModalTab('backups')}
+              className="px-2.5 py-1 rounded-full text-xs font-medium text-[#8A8C84] hover:text-white flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              Backups
+            </button>
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Undo / Redo */}
             <div className="flex items-center bg-white/[0.04] rounded-lg border border-white/[0.07] p-0.5">
               <button
                 type="button"
@@ -813,12 +1193,12 @@ export function App() {
                 type="button"
                 onClick={() => {
                   commitDraft(clonePacks(livePacks), []);
+                  localStorage.removeItem(LS_DRAFT);
                   showToast('Draft reset to live Telegram state');
                 }}
                 className="px-2 py-1 rounded-lg text-[11px] text-[#9C9E96] hover:text-white hover:bg-white/[0.06] flex items-center gap-1 cursor-pointer"
               >
-                <RotateCcw className="w-3 h-3" />
-                Reset
+                <RotateCcw className="w-3 h-3" /> Reset
               </button>
             )}
 
@@ -838,6 +1218,39 @@ export function App() {
           </div>
         </header>
 
+        {/* Auto-Saved Draft Restore Banner */}
+        {savedDraftBanner && (
+          <div className="px-6 py-2 bg-[#D7FA79]/12 border-b border-[#D7FA79]/30 flex items-center justify-between text-xs shrink-0">
+            <span className="text-[#D7FA79] font-semibold">
+              Unsynced local draft found from your previous session.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPacks(savedDraftBanner.packs);
+                  setRemovedDocIds(savedDraftBanner.removed);
+                  setSavedDraftBanner(null);
+                  showToast('Restored local draft!');
+                }}
+                className="px-3 py-1 rounded-lg bg-[#D7FA79] text-[#141512] font-extrabold cursor-pointer"
+              >
+                Restore Draft
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.removeItem(LS_DRAFT);
+                  setSavedDraftBanner(null);
+                }}
+                className="px-2.5 py-1 rounded-lg text-[#C4C6BC] hover:text-white cursor-pointer"
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* HERO HEADER */}
         <div className="px-6 pt-5 pb-3.5 relative flex items-center justify-between gap-4 shrink-0 overflow-hidden">
           <PeelMascotWatermark className="w-44 h-28 absolute left-[42%] -top-1 hidden lg:block" />
@@ -847,7 +1260,7 @@ export function App() {
               {heroEyebrow}
             </div>
             <div className="flex items-start gap-1.5">
-              <h1 className="font-display font-extrabold text-[38px] leading-[0.95] text-[#F4F4F0] tracking-[-0.04em] truncate">
+              <h1 className="font-display font-extrabold text-[36px] leading-[0.95] text-[#F4F4F0] tracking-[-0.04em] truncate">
                 {heroTitle}
               </h1>
               <PeelCrownDoodle className="w-7 h-7 shrink-0 -mt-2" />
@@ -855,20 +1268,32 @@ export function App() {
             <p className="text-xs text-[#9C9E96] mt-1.5">{heroSubtitle}</p>
           </div>
 
-          {/* Right Hero Actions + Signature Torn-Paper Sync CTA */}
           <div className="relative z-10 flex items-center gap-2 shrink-0">
+            {activeFocusedPack && (
+              <button
+                type="button"
+                onClick={() => setPackActionTarget({ pack: activeFocusedPack, tab: 'manage' })}
+                className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-semibold text-[#E2E4DC] flex items-center gap-1.5 cursor-pointer"
+              >
+                <Settings2 className="w-3.5 h-3.5 text-[#D7FA79]" />
+                Pack Settings
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => runAnalysis(allDocIds)}
-              disabled={analyzing || packs.length === 0}
+              disabled={analysisProgress !== null || packs.length === 0}
               className="px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-semibold text-[#E2E4DC] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
             >
-              {analyzing ? (
+              {analysisProgress ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D7FA79]" />
               ) : (
                 <ScanSearch className="w-3.5 h-3.5 text-[#D7FA79]" />
               )}
-              {analyzing ? 'Scanning' : 'Analyze'}
+              {analysisProgress
+                ? `${analysisProgress.done}/${analysisProgress.total}`
+                : 'Analyze'}
             </button>
 
             <button
@@ -881,11 +1306,10 @@ export function App() {
               Auto-Sort
             </button>
 
-            {/* Signature Acid-Lime Torn-Paper Sync CTA */}
             <button
               type="button"
               disabled={packs.length === 0}
-              onClick={() => setShowApply(true)}
+              onClick={() => setApplyModalTab('sync')}
               className="relative px-5 py-2.5 bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] font-extrabold text-[13px] torn-cta flex items-center gap-2 transition-transform hover:scale-[1.02] active:scale-[0.98] disabled:opacity-40 cursor-pointer shadow-[0_8px_28px_rgba(215,250,121,0.22)]"
             >
               <Send className="w-4 h-4 stroke-[2.5]" />
@@ -906,8 +1330,7 @@ export function App() {
           <div className="px-6 pb-3 space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-2.5 flex-wrap">
               <div className="flex items-center gap-2 flex-1 min-w-[260px]">
-                {/* Pill Search with Ctrl K */}
-                <div className="relative flex-1 max-w-md">
+                <div className="relative flex-1 min-w-[200px] max-w-md">
                   <Search className="w-3.5 h-3.5 text-[#8A8C84] absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     ref={searchInputRef}
@@ -931,7 +1354,6 @@ export function App() {
                   )}
                 </div>
 
-                {/* Peel Filter Chips */}
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {(
                     [
@@ -959,7 +1381,6 @@ export function App() {
                 </div>
               </div>
 
-              {/* Right View & Size Controls */}
               <div className="flex items-center gap-2 shrink-0">
                 {navSection !== 'board' && (
                   <input
@@ -968,7 +1389,7 @@ export function App() {
                     max={148}
                     value={tileSize}
                     onChange={(e) => setTileSize(Number(e.target.value))}
-                    title="Sticker tile size"
+                    title="Sticker density"
                     className="w-20 accent-[#D7FA79]"
                   />
                 )}
@@ -1001,27 +1422,28 @@ export function App() {
               </div>
             </div>
 
-            {/* Secondary Selection Row (Library / Pack views) */}
             {navSection !== 'board' && (
               <div className="flex items-center justify-between text-[11px] text-[#8A8C84] pt-0.5">
-                <div className="flex items-center gap-3">
-                  <span>
-                    Showing <strong className="text-[#F4F4F0]">{flatVisibleItems.length}</strong>{' '}
-                    stickers
-                  </span>
-                </div>
+                <span>
+                  Showing <strong className="text-[#F4F4F0]">{flatVisibleItems.length}</strong>{' '}
+                  stickers &middot; Double-click or press <kbd className="font-mono-code text-[#C4C6BC]">Space</kbd> for full preview &middot; Right-click for menu
+                </span>
                 <div className="flex items-center gap-2.5">
                   <span>Select:</span>
                   <button
                     type="button"
-                    onClick={() => setSelectedIds(allDocIds)}
+                    onClick={() =>
+                      setSelectedIds(packs.flatMap((p) => p.stickers.map((s) => s.instance_id || s.doc_id)))
+                    }
                     className="text-[#F4F4F0] hover:text-[#D7FA79] font-semibold cursor-pointer"
                   >
                     All
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedIds(flatVisibleItems.map((x) => x.sticker.doc_id))}
+                    onClick={() =>
+                      setSelectedIds(flatVisibleItems.map((x) => x.sticker.instance_id || x.sticker.doc_id))
+                    }
                     className="hover:text-[#D7FA79] cursor-pointer"
                   >
                     Visible
@@ -1039,7 +1461,7 @@ export function App() {
           </div>
         )}
 
-        {/* MAIN CONTENT AREA + OPTIONAL INSPECTOR */}
+        {/* MAIN CONTENT AREA + INSPECTOR */}
         <div className="flex-1 flex min-h-0 overflow-hidden relative">
           {packs.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-4 text-center p-8">
@@ -1051,8 +1473,7 @@ export function App() {
                   Pick your sticker packs
                 </h2>
                 <p className="text-xs text-[#9C9E96] mt-1 max-w-xs">
-                  Load your Telegram packs to drag, swap, find duplicates, and auto-sort them with
-                  peel.
+                  Load owned packs or import any Telegram pack URL to organize with peel.
                 </p>
               </div>
               <button
@@ -1072,43 +1493,58 @@ export function App() {
               onDragEnd={handleDragEnd}
             >
               {navSection === 'board' ? (
-                /* STICKER BOARD — Multi-pack Ripped-Paper Columns */
                 <main className="flex-1 overflow-x-auto overflow-y-hidden px-6 pb-20 pt-1 flex gap-4 min-w-0">
                   {packs.map((pack, colIdx) => {
                     const filteredStickers = pack.stickers.filter((s) =>
                       matchesFilter(s, pack.title)
                     );
+                    const colWidth = columnWidths[pack.short_name] || 268;
+                    const gridCols = colWidth >= 380 ? 'grid-cols-3' : 'grid-cols-2';
                     return (
                       <BoardColumn
                         key={pack.short_name}
                         pack={pack}
                         columnIndex={colIdx}
+                        width={colWidth}
+                        collapsed={Boolean(collapsedCols[pack.short_name])}
                         isDraggingAny={activeDragId !== null}
                         onFocusPack={() => {
                           setFocusedPackSlug(pack.short_name);
                           setNavSection('pack');
                         }}
+                        onOpenPackActions={() => setPackActionTarget({ pack, tab: 'manage' })}
+                        onToggleCollapse={() =>
+                          setCollapsedCols((prev) => ({
+                            ...prev,
+                            [pack.short_name]: !prev[pack.short_name],
+                          }))
+                        }
+                        onResizeWidth={(w) =>
+                          setColumnWidths((prev) => ({ ...prev, [pack.short_name]: w }))
+                        }
                       >
                         <SortableContext
-                          items={filteredStickers.map((s) => s.doc_id)}
+                          items={filteredStickers.map((s) => s.instance_id || s.doc_id)}
                           strategy={rectSortingStrategy}
                         >
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className={`grid ${gridCols} gap-2`}>
                             {filteredStickers.map((sticker) => {
+                              const key = sticker.instance_id || sticker.doc_id;
                               const realIndex = pack.stickers.findIndex(
-                                (x) => x.doc_id === sticker.doc_id
+                                (x) => (x.instance_id || x.doc_id) === key
                               );
                               const cid = clusterMap[sticker.doc_id];
                               return (
                                 <StickerTile
-                                  key={sticker.doc_id}
+                                  key={key}
                                   sticker={sticker}
                                   index={realIndex}
                                   analysis={analysisMap[sticker.doc_id]}
-                                  isSelected={selectedIds.includes(sticker.doc_id)}
-                                  isInspected={inspectedId === sticker.doc_id}
-                                  isModified={modifiedSet.has(sticker.doc_id)}
+                                  isSelected={selectedIds.includes(key)}
+                                  isInspected={inspectedId === key}
+                                  isModified={modifiedSet.has(key)}
                                   isDuplicate={duplicateDocSet.has(sticker.doc_id)}
+                                  isFavourite={favSet.has(sticker.doc_id)}
                                   clusterColor={
                                     cid !== undefined
                                       ? CLUSTER_COLORS[cid % CLUSTER_COLORS.length]
@@ -1117,12 +1553,17 @@ export function App() {
                                   compact
                                   onClick={(e) => {
                                     if (e.ctrlKey || e.metaKey || e.shiftKey) {
-                                      toggleSelect(sticker.doc_id);
+                                      handleSelectClick(key, e);
                                     } else {
-                                      setInspectedId(sticker.doc_id);
+                                      setInspectedId(key);
                                     }
                                   }}
-                                  onToggleSelect={() => toggleSelect(sticker.doc_id)}
+                                  onDoubleClick={() => setPreviewId(key)}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    setContextMenu({ x: e.clientX, y: e.clientY, key });
+                                  }}
+                                  onToggleSelect={(e) => handleSelectClick(key, e)}
                                 />
                               );
                             })}
@@ -1133,25 +1574,26 @@ export function App() {
                   })}
                 </main>
               ) : (
-                /* ALL STICKERS / SINGLE PACK / EDITED — Responsive Grid */
                 <main className="flex-1 overflow-y-auto px-6 pb-24 pt-1 min-w-0">
                   <SortableContext
-                    items={flatVisibleItems.map((x) => x.sticker.doc_id)}
+                    items={flatVisibleItems.map((x) => x.sticker.instance_id || x.sticker.doc_id)}
                     strategy={rectSortingStrategy}
                   >
                     <div className="flex flex-wrap gap-3 content-start">
                       {flatVisibleItems.map(({ sticker, index }) => {
+                        const key = sticker.instance_id || sticker.doc_id;
                         const cid = clusterMap[sticker.doc_id];
                         return (
                           <StickerTile
-                            key={sticker.doc_id}
+                            key={key}
                             sticker={sticker}
                             index={index}
                             analysis={analysisMap[sticker.doc_id]}
-                            isSelected={selectedIds.includes(sticker.doc_id)}
-                            isInspected={inspectedId === sticker.doc_id}
-                            isModified={modifiedSet.has(sticker.doc_id)}
+                            isSelected={selectedIds.includes(key)}
+                            isInspected={inspectedId === key}
+                            isModified={modifiedSet.has(key)}
                             isDuplicate={duplicateDocSet.has(sticker.doc_id)}
+                            isFavourite={favSet.has(sticker.doc_id)}
                             clusterColor={
                               cid !== undefined
                                 ? CLUSTER_COLORS[cid % CLUSTER_COLORS.length]
@@ -1160,18 +1602,23 @@ export function App() {
                             tileSize={tileSize}
                             onClick={(e) => {
                               if (e.ctrlKey || e.metaKey || e.shiftKey) {
-                                toggleSelect(sticker.doc_id);
+                                handleSelectClick(key, e);
                               } else {
-                                setInspectedId(sticker.doc_id);
+                                setInspectedId(key);
                               }
                             }}
-                            onToggleSelect={() => toggleSelect(sticker.doc_id)}
+                            onDoubleClick={() => setPreviewId(key)}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              setContextMenu({ x: e.clientX, y: e.clientY, key });
+                            }}
+                            onToggleSelect={(e) => handleSelectClick(key, e)}
                           />
                         );
                       })}
                       {flatVisibleItems.length === 0 && (
                         <div className="w-full py-20 text-center text-xs text-[#8A8C84]">
-                          No stickers match your current filter.
+                          No stickers match your current view or filter.
                         </div>
                       )}
                     </div>
@@ -1181,12 +1628,17 @@ export function App() {
 
               <DragOverlay>
                 {activeDragInfo ? (
-                  <div className="w-24 h-24 rounded-2xl ring-2 ring-[#D7FA79] bg-[#161812]/95 shadow-2xl p-2 flex items-center justify-center rotate-2">
+                  <div className="relative w-24 h-24 rounded-2xl ring-2 ring-[#D7FA79] bg-[#161812]/95 shadow-2xl p-2 flex items-center justify-center rotate-2">
                     <img
                       src={activeDragInfo.sticker.preview_url}
                       alt=""
                       className="max-w-full max-h-full object-contain"
                     />
+                    {selectedIds.length > 1 && selectedIds.includes(activeDragId || '') && (
+                      <span className="absolute -top-2 -right-2 px-2 py-0.5 rounded-full bg-[#D7FA79] text-[#141512] font-mono-code text-xs font-black shadow-lg">
+                        {selectedIds.length}
+                      </span>
+                    )}
                   </div>
                 ) : null}
               </DragOverlay>
@@ -1217,7 +1669,7 @@ export function App() {
             />
           )}
 
-          {/* FLOATING BOTTOM SELECTION DOCK (Exact Peel mockup!) */}
+          {/* FLOATING BOTTOM SELECTION DOCK */}
           {selectedIds.length > 0 && (
             <div className="absolute bottom-4 left-6 right-6 z-30 pointer-events-none flex justify-center">
               <div className="pointer-events-auto w-full max-w-4xl px-4 py-2.5 rounded-2xl bg-[#131317]/95 backdrop-blur-xl border border-white/[0.12] shadow-[0_18px_50px_rgba(0,0,0,0.75)] flex items-center justify-between gap-3 flex-wrap">
@@ -1240,8 +1692,7 @@ export function App() {
                       }}
                       className="px-3 py-1.5 rounded-xl bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer"
                     >
-                      <ArrowLeftRight className="w-3.5 h-3.5" />
-                      Swap
+                      <ArrowLeftRight className="w-3.5 h-3.5" /> Swap
                     </button>
                   )}
 
@@ -1257,10 +1708,8 @@ export function App() {
                       }}
                       className="pl-8 pr-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.1] text-xs font-medium text-white cursor-pointer"
                     >
-                      <option value="" disabled className="bg-[#131317]">
-                        Move to Pack...
-                      </option>
-                      {packs.map((p) => (
+                      <option value="" disabled className="bg-[#131317]">Move to Pack...</option>
+                      {packs.filter((p) => p.is_owned).map((p) => (
                         <option key={p.short_name} value={p.short_name} className="bg-[#131317]">
                           {p.title} ({p.stickers.length}/120)
                         </option>
@@ -1268,14 +1717,42 @@ export function App() {
                     </select>
                   </div>
 
+                  <div className="relative flex items-center">
+                    <CopyPlus className="w-3.5 h-3.5 text-sky-400 absolute left-2.5 pointer-events-none" />
+                    <select
+                      defaultValue=""
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          handleCopyToPack(selectedIds, e.target.value);
+                          e.target.value = '';
+                        }
+                      }}
+                      className="pl-8 pr-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.1] text-xs font-medium text-white cursor-pointer"
+                    >
+                      <option value="" disabled className="bg-[#131317]">Copy to Pack...</option>
+                      {packs.filter((p) => p.is_owned).map((p) => (
+                        <option key={p.short_name} value={p.short_name} className="bg-[#131317]">
+                          {p.title} ({p.stickers.length}/120)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setPackActionTarget({ pack: null, tab: 'create' })}
+                    className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.1] text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-[#D7FA79]" /> New Pack
+                  </button>
+
                   {selectedIds.length === 1 && (
                     <button
                       type="button"
                       onClick={() => setInspectedId(selectedIds[0])}
                       className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.1] text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Smile className="w-3.5 h-3.5 text-[#C4C6BC]" />
-                      Edit Emoji
+                      <Smile className="w-3.5 h-3.5 text-[#C4C6BC]" /> Edit Emoji
                     </button>
                   )}
 
@@ -1284,8 +1761,7 @@ export function App() {
                     onClick={() => handleRemoveStickers(selectedIds)}
                     className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-xs font-semibold text-rose-300 flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Delete
+                    <Trash2 className="w-3.5 h-3.5" /> Delete
                   </button>
 
                   <button
@@ -1303,21 +1779,144 @@ export function App() {
         </div>
       </div>
 
-      {/* Modals */}
+      {/* Right-Click Context Menu */}
+      {contextMenu && ctxInfo && ctxPack && (
+        <StickerContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          sticker={ctxInfo.sticker}
+          pack={ctxPack}
+          allPacks={packs}
+          collections={studioState.collections}
+          isFavourite={favSet.has(ctxInfo.sticker.doc_id)}
+          canSwapWithId={
+            selectedIds.length === 1 && selectedIds[0] !== contextMenu.key ? selectedIds[0] : null
+          }
+          onClose={() => setContextMenu(null)}
+          onFullPreview={() => setPreviewId(contextMenu.key)}
+          onInspect={() => setInspectedId(contextMenu.key)}
+          onToggleFavourite={() => handleToggleFav(ctxInfo.sticker.doc_id)}
+          onAddToCollection={(colId) => handleAddToCollection(colId, [contextMenu.key])}
+          onSetAsCover={async () => {
+            try {
+              const updated = await api.setPackCoverSticker(ctxPack.short_name, ctxInfo.sticker.doc_id);
+              setLivePacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
+              setPacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
+              showToast(`Updated cover for "${ctxPack.title}"`);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Failed to set cover');
+            }
+          }}
+          onCopyToPack={(slug) => handleCopyToPack([contextMenu.key], slug)}
+          onMoveToPack={(slug) => handleMoveToPack([contextMenu.key], slug)}
+          onSwap={(other) => handleSwap(contextMenu.key, other)}
+          onRemove={() => handleRemoveStickers([contextMenu.key])}
+        />
+      )}
+
+      {/* Full-Size Preview Modal (Static / Animated .tgs / Video .webm) */}
+      {previewInfo && previewPack && (
+        <FullPreviewModal
+          sticker={previewInfo.sticker}
+          packTitle={previewPack.title}
+          index={previewInfo.index}
+          analysis={analysisMap[previewInfo.sticker.doc_id]}
+          isFavourite={favSet.has(previewInfo.sticker.doc_id)}
+          canSetCover={previewPack.is_owned}
+          onClose={() => setPreviewId(null)}
+          onPrev={() => {
+            const idx = flatVisibleItems.findIndex(
+              (x) => (x.sticker.instance_id || x.sticker.doc_id) === previewId
+            );
+            if (idx > 0) {
+              const prevItem = flatVisibleItems[idx - 1];
+              setPreviewId(prevItem.sticker.instance_id || prevItem.sticker.doc_id);
+            }
+          }}
+          onNext={() => {
+            const idx = flatVisibleItems.findIndex(
+              (x) => (x.sticker.instance_id || x.sticker.doc_id) === previewId
+            );
+            if (idx !== -1 && idx < flatVisibleItems.length - 1) {
+              const nextItem = flatVisibleItems[idx + 1];
+              setPreviewId(nextItem.sticker.instance_id || nextItem.sticker.doc_id);
+            }
+          }}
+          onToggleFavourite={() => handleToggleFav(previewInfo.sticker.doc_id)}
+          onSetAsCover={async () => {
+            try {
+              const updated = await api.setPackCoverSticker(
+                previewPack.short_name,
+                previewInfo.sticker.doc_id
+              );
+              setLivePacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
+              setPacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
+              showToast(`Updated cover for "${previewPack.title}"`);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Failed to set cover');
+            }
+          }}
+        />
+      )}
+
+      {/* Pack Actions Modal */}
+      {packActionTarget && (
+        <PackActionsModal
+          pack={packActionTarget.pack}
+          allPacks={packs}
+          selectedDocIds={selectedIds
+            .map((k) => stickerLookup.get(k)?.sticker.doc_id)
+            .filter((x): x is string => Boolean(x))}
+          initialTab={packActionTarget.tab}
+          onClose={() => setPackActionTarget(null)}
+          onPackUpdated={(updated) => {
+            setLivePacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
+            setPacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
+          }}
+          onPackCreated={(created) => {
+            setLivePacks((prev) => [...prev, created]);
+            setPacks((prev) => [...prev, created]);
+            api.listPacks().then(setAvailablePacks).catch(() => {});
+          }}
+          onPackDeleted={(slug) => {
+            setLivePacks((prev) => prev.filter((p) => p.short_name !== slug));
+            setPacks((prev) => prev.filter((p) => p.short_name !== slug));
+            if (focusedPackSlug === slug) setNavSection('library');
+            api.listPacks().then(setAvailablePacks).catch(() => {});
+          }}
+          onRefreshPack={handleRefreshSinglePack}
+          onToast={showToast}
+        />
+      )}
+
+      {/* Pack Selector + URL Import Modal */}
       {showPackSelector && (
         <PackSelectorModal
           packs={availablePacks}
           initialSelected={packs.map((p) => p.short_name)}
           loading={loadingPacks}
-          onLoad={handleLoadPacks}
+          onLoad={(slugs) => handleLoadPacks(slugs, false)}
+          onImportedPack={(imported) => {
+            setLivePacks((prev) =>
+              prev.some((p) => p.short_name === imported.short_name) ? prev : [...prev, imported]
+            );
+            setPacks((prev) =>
+              prev.some((p) => p.short_name === imported.short_name) ? prev : [...prev, imported]
+            );
+            setShowPackSelector(false);
+            runAnalysis(imported.stickers.map((s) => s.doc_id));
+            showToast(`Imported "${imported.title}" (${imported.is_owned ? 'Owned' : 'Read-Only'})`);
+          }}
           onClose={packs.length > 0 ? () => setShowPackSelector(false) : undefined}
         />
       )}
 
+      {/* Duplicates & Side-by-Side Diff Modal */}
       {showDuplicates && (
         <DuplicatesModal
           allDocIds={allDocIds}
           stickerLookup={stickerLookup}
+          analysisMap={analysisMap}
           onClose={() => setShowDuplicates(false)}
           onRemoveSticker={(docId) => handleRemoveStickers([docId])}
           onJumpTo={(docId) => {
@@ -1326,23 +1925,32 @@ export function App() {
             if (info && navSection === 'pack') setFocusedPackSlug(info.packSlug);
           }}
           onGroupsUpdated={setDupGroups}
+          onRetainPair={async (ids, retained) => {
+            const updated = await api.setRetainedDuplicate(ids, retained);
+            setStudioState(updated);
+            showToast(retained ? 'Remembered as intentional duplicate' : 'Removed from retained list');
+          }}
         />
       )}
 
+      {/* Auto-Sort Modal */}
       {showAutoSort && (
         <AutoSortModal
-          packs={packs}
+          packs={packs.filter((p) => p.is_owned)}
           onClose={() => setShowAutoSort(false)}
           onApplyDraft={handleApplyAutoSort}
         />
       )}
 
-      {showApply && (
+      {/* Sync / Backups Modal */}
+      {applyModalTab && (
         <ApplyModal
           packs={packs}
           removedDocIds={removedDocIds}
-          onClose={() => setShowApply(false)}
+          initialTab={applyModalTab}
+          onClose={() => setApplyModalTab(null)}
           onCompleted={() => {
+            localStorage.removeItem(LS_DRAFT);
             const slugs = packs.map((p) => p.short_name);
             api.loadPacks(slugs, false).then((fresh) => {
               setLivePacks(clonePacks(fresh));
@@ -1350,8 +1958,13 @@ export function App() {
               setRemovedDocIds([]);
               setHistoryPast([]);
               setHistoryFuture([]);
-              showToast('Synced with Telegram!');
+              showToast('Synced fresh live state from Telegram!');
             });
+          }}
+          onReloadPacks={async (slugs) => {
+            for (const s of slugs) {
+              await handleRefreshSinglePack(s);
+            }
           }}
         />
       )}

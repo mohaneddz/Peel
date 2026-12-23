@@ -4,17 +4,20 @@ import type {
   AuthStatusResponse,
   AutoSortResponse,
   AutoSortStrategy,
+  BackupSummary,
   DuplicateGroup,
   DuplicateMatch,
   LoadedPack,
   PackRuleConfig,
   PackSummary,
   StickerAnalysis,
+  StudioStateResponse,
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const isForm = init?.body instanceof FormData;
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    headers: isForm ? init?.headers : { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   });
   if (!res.ok) {
@@ -54,22 +57,128 @@ export const api = {
     }),
   authLogout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
+  // Packs
   listPacks: () => request<PackSummary[]>('/api/packs'),
   loadPacks: (short_names: string[], force_refresh = false) =>
     request<LoadedPack[]>('/api/packs/load', {
       method: 'POST',
       body: JSON.stringify({ short_names, force_refresh }),
     }),
+  checkShortName: (short_name: string) =>
+    request<{ short_name: string; available: boolean }>(
+      `/api/packs/check-short-name?short_name=${encodeURIComponent(short_name)}`
+    ),
+  suggestShortName: (title: string) =>
+    request<{ short_name: string }>(
+      `/api/packs/suggest-short-name?title=${encodeURIComponent(title)}`
+    ),
+  createPack: (title: string, short_name: string, seed_doc_ids: string[]) =>
+    request<LoadedPack>('/api/packs/create', {
+      method: 'POST',
+      body: JSON.stringify({ title, short_name, seed_doc_ids }),
+    }),
+  importPack: (url_or_short_name: string) =>
+    request<LoadedPack>('/api/packs/import', {
+      method: 'POST',
+      body: JSON.stringify({ url_or_short_name }),
+    }),
+  renamePack: (short_name: string, title: string) =>
+    request<LoadedPack>(`/api/packs/${encodeURIComponent(short_name)}/rename`, {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
+  deletePack: (short_name: string) =>
+    request<{ deleted: string; backup_id: string }>(`/api/packs/${encodeURIComponent(short_name)}`, {
+      method: 'DELETE',
+    }),
+  duplicatePack: (short_name: string, new_title: string, new_short_name: string) =>
+    request<LoadedPack>(`/api/packs/${encodeURIComponent(short_name)}/duplicate`, {
+      method: 'POST',
+      body: JSON.stringify({ new_title, new_short_name }),
+    }),
+  mergePacks: (payload: {
+    source_short_names: string[];
+    target_short_name: string;
+    delete_sources: boolean;
+    overflow_new_title?: string | null;
+    overflow_new_short_name?: string | null;
+  }) =>
+    request<{
+      target: LoadedPack;
+      overflow_pack: LoadedPack | null;
+      added_to_target: number;
+      overflow_count: number;
+      deleted_sources: string[];
+    }>('/api/packs/merge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  splitPack: (
+    short_name: string,
+    payload: { doc_ids: string[]; new_title: string; new_short_name: string; remove_from_source: boolean }
+  ) =>
+    request<{ source: LoadedPack; new_pack: LoadedPack }>(
+      `/api/packs/${encodeURIComponent(short_name)}/split`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+  uploadPackCover: (short_name: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<LoadedPack>(`/api/packs/${encodeURIComponent(short_name)}/cover/upload`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  setPackCoverSticker: (short_name: string, doc_id: string) =>
+    request<LoadedPack>(`/api/packs/${encodeURIComponent(short_name)}/cover/sticker`, {
+      method: 'POST',
+      body: JSON.stringify({ doc_id }),
+    }),
+  resetPackCover: (short_name: string) =>
+    request<LoadedPack>(`/api/packs/${encodeURIComponent(short_name)}/cover`, {
+      method: 'DELETE',
+    }),
 
+  // Studio Local State (Favourites, Virtual Collections, Retained Duplicates)
+  getStudioState: () => request<StudioStateResponse>('/api/studio/state'),
+  toggleFavourite: (doc_id: string) =>
+    request<StudioStateResponse>('/api/studio/favourites/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ doc_id }),
+    }),
+  createCollection: (name: string, color: string, doc_ids: string[] = []) =>
+    request<StudioStateResponse>('/api/studio/collections', {
+      method: 'POST',
+      body: JSON.stringify({ name, color, doc_ids }),
+    }),
+  updateCollection: (collection_id: string, patch: { name?: string; color?: string; doc_ids?: string[] }) =>
+    request<StudioStateResponse>(`/api/studio/collections/${encodeURIComponent(collection_id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteCollection: (collection_id: string) =>
+    request<StudioStateResponse>(`/api/studio/collections/${encodeURIComponent(collection_id)}`, {
+      method: 'DELETE',
+    }),
+  setRetainedDuplicate: (doc_ids: string[], retained = true) =>
+    request<StudioStateResponse>('/api/studio/retained-duplicates', {
+      method: 'POST',
+      body: JSON.stringify({ doc_ids, retained }),
+    }),
+
+  // Analysis
   analyze: (doc_ids: string[], run_ocr = true) =>
     request<Record<string, StickerAnalysis>>('/api/analyze', {
       method: 'POST',
       body: JSON.stringify({ doc_ids, run_ocr }),
     }),
-  findDuplicates: (doc_ids: string[], threshold = 0.84) =>
+  findDuplicates: (doc_ids: string[], threshold = 0.84, include_meme_variations = true) =>
     request<DuplicateGroup[]>('/api/analyze/duplicates', {
       method: 'POST',
-      body: JSON.stringify({ doc_ids, threshold }),
+      body: JSON.stringify({ doc_ids, threshold, include_meme_variations }),
     }),
   findSimilar: (target_doc_id: string, candidate_doc_ids: string[], top_k = 12) =>
     request<DuplicateMatch[]>('/api/analyze/similar', {
@@ -77,7 +186,7 @@ export const api = {
       body: JSON.stringify({ target_doc_id, candidate_doc_ids, top_k }),
     }),
   autoSort: (payload: {
-    packs: { short_name: string; doc_ids: string[] }[];
+    packs: { short_name: string; doc_ids: string[]; emojis_by_doc?: Record<string, string[]> }[];
     strategy: AutoSortStrategy;
     scope: 'per_pack' | 'across_packs';
     rules?: PackRuleConfig[];
@@ -87,23 +196,42 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // Sync / Apply & Backups
   buildApplyPlan: (payload: {
-    packs: { short_name: string; stickers: { doc_id: string; emojis: string[]; keywords: string[] }[] }[];
+    packs: {
+      short_name: string;
+      stickers: { doc_id: string; instance_id?: string; is_copy?: boolean; emojis: string[]; keywords: string[] }[];
+    }[];
     removed_doc_ids: string[];
     buffer_pack_short_name?: string | null;
+    expected_hashes?: Record<string, string>;
+    force_overwrite_conflicts?: boolean;
   }) =>
     request<ApplyPlanResponse>('/api/apply/plan', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   executeApply: (payload: {
-    packs: { short_name: string; stickers: { doc_id: string; emojis: string[]; keywords: string[] }[] }[];
+    packs: {
+      short_name: string;
+      stickers: { doc_id: string; instance_id?: string; is_copy?: boolean; emojis: string[]; keywords: string[] }[];
+    }[];
     removed_doc_ids: string[];
     buffer_pack_short_name?: string | null;
+    expected_hashes?: Record<string, string>;
+    force_overwrite_conflicts?: boolean;
   }) =>
     request<ApplyJobStatus>('/api/apply/execute', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   getApplyJob: (job_id: string) => request<ApplyJobStatus>(`/api/apply/jobs/${job_id}`),
+  retryApplyJob: (job_id: string) =>
+    request<ApplyJobStatus>(`/api/apply/jobs/${job_id}/retry`, { method: 'POST' }),
+  listBackups: () => request<BackupSummary[]>('/api/backups'),
+  restoreBackup: (backup_id: string) =>
+    request<{ restored_packs: string[]; notes: string[] }>(
+      `/api/backups/${encodeURIComponent(backup_id)}/restore`,
+      { method: 'POST' }
+    ),
 };
