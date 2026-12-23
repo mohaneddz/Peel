@@ -51,12 +51,15 @@ class PackSummary(BaseModel):
     archived: bool = False
     official: bool = False
     is_emojis: bool = False
+    is_owned: bool = True
+    has_custom_cover: bool = False
     thumb_doc_id: str | None = None
     icon_url: str | None = None
 
 
 class StickerItem(BaseModel):
     doc_id: str
+    instance_id: str = ""
     pack_short_name: str
     position: int
     mime_type: str
@@ -66,6 +69,7 @@ class StickerItem(BaseModel):
     is_video: bool = False
     has_preview: bool = True
     preview_url: str
+    original_url: str = ""
     file_size: int = 0
 
 
@@ -73,6 +77,10 @@ class LoadedPack(BaseModel):
     short_name: str
     title: str
     capacity: int = 120
+    is_owned: bool = True
+    has_custom_cover: bool = False
+    live_hash: str = ""
+    icon_url: str = ""
     stickers: list[StickerItem]
 
 
@@ -80,6 +88,53 @@ class LoadPacksRequest(BaseModel):
     short_names: list[str]
     force_refresh: bool = False
 
+
+# --- Pack Management Requests ---
+
+class CheckShortNameResponse(BaseModel):
+    short_name: str
+    available: bool
+
+
+class CreatePackRequest(BaseModel):
+    title: str
+    short_name: str
+    seed_doc_ids: list[str] = Field(min_length=1)
+
+
+class RenamePackRequest(BaseModel):
+    title: str
+
+
+class DuplicatePackRequest(BaseModel):
+    new_title: str
+    new_short_name: str
+
+
+class MergePacksRequest(BaseModel):
+    source_short_names: list[str] = Field(min_length=1)
+    target_short_name: str
+    delete_sources: bool = False
+    overflow_new_title: str | None = None
+    overflow_new_short_name: str | None = None
+
+
+class SplitPackRequest(BaseModel):
+    doc_ids: list[str] = Field(min_length=1)
+    new_title: str
+    new_short_name: str
+    remove_from_source: bool = True
+
+
+class ImportPackRequest(BaseModel):
+    url_or_short_name: str
+
+
+class SetCoverFromStickerRequest(BaseModel):
+    doc_id: str
+
+
+# --- Analysis & Smart Organization ---
 
 class StickerAnalysis(BaseModel):
     doc_id: str
@@ -114,12 +169,16 @@ class DuplicateMatch(BaseModel):
 class DuplicateGroup(BaseModel):
     id: str
     max_similarity: float
+    kind: Literal["exact_duplicate", "near_duplicate", "meme_variation"] = "near_duplicate"
+    text_differs: bool = False
+    is_retained: bool = False
     members: list[DuplicateMatch]
 
 
 class DuplicatesRequest(BaseModel):
     doc_ids: list[str]
     threshold: float = Field(default=0.84, ge=0.5, le=1.0)
+    include_meme_variations: bool = True
 
 
 class SimilarRequest(BaseModel):
@@ -144,6 +203,7 @@ class PackRuleConfig(BaseModel):
 class AutoSortPackInput(BaseModel):
     short_name: str
     doc_ids: list[str]
+    emojis_by_doc: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class AutoSortRequest(BaseModel):
@@ -154,6 +214,7 @@ class AutoSortRequest(BaseModel):
         "background_type",
         "color_spectrum",
         "text_split",
+        "emotion",
         "rule_distribute",
     ]
     scope: Literal["per_pack", "across_packs"] = "per_pack"
@@ -167,8 +228,48 @@ class AutoSortResponse(BaseModel):
     cluster_map: dict[str, int] = Field(default_factory=dict)
 
 
+# --- Virtual Collections & Local State ---
+
+class VirtualCollection(BaseModel):
+    id: str
+    name: str
+    color: str = "#D7FA79"
+    doc_ids: list[str] = Field(default_factory=list)
+
+
+class StudioStateResponse(BaseModel):
+    favourites: list[str] = Field(default_factory=list)
+    collections: list[VirtualCollection] = Field(default_factory=list)
+    retained_duplicates: list[list[str]] = Field(default_factory=list)
+
+
+class ToggleFavouriteRequest(BaseModel):
+    doc_id: str
+
+
+class CreateCollectionRequest(BaseModel):
+    name: str
+    color: str = "#D7FA79"
+    doc_ids: list[str] = Field(default_factory=list)
+
+
+class UpdateCollectionRequest(BaseModel):
+    name: str | None = None
+    color: str | None = None
+    doc_ids: list[str] | None = None
+
+
+class RetainDuplicateRequest(BaseModel):
+    doc_ids: list[str] = Field(min_length=2)
+    retained: bool = True
+
+
+# --- Sync / Apply & Backups ---
+
 class DesiredStickerState(BaseModel):
     doc_id: str
+    instance_id: str = ""
+    is_copy: bool = False
     emojis: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
 
@@ -182,11 +283,19 @@ class ApplyPlanRequest(BaseModel):
     packs: list[DesiredPackState]
     removed_doc_ids: list[str] = Field(default_factory=list)
     buffer_pack_short_name: str | None = None
+    expected_hashes: dict[str, str] = Field(default_factory=dict)
+    force_overwrite_conflicts: bool = False
 
 
 class PlannedTransfer(BaseModel):
     doc_id: str
     source_pack: str
+    target_pack: str
+
+
+class PlannedCopy(BaseModel):
+    source_doc_id: str
+    instance_id: str
     target_pack: str
 
 
@@ -203,11 +312,21 @@ class PlannedPackReorder(BaseModel):
     total_stickers: int
 
 
+class PackConflict(BaseModel):
+    short_name: str
+    expected_hash: str
+    live_hash: str
+    reason: str
+
+
 class ApplyPlanResponse(BaseModel):
     can_apply: bool
     blockers: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    conflicts: list[PackConflict] = Field(default_factory=list)
+    modified_packs: list[str] = Field(default_factory=list)
     transfers: list[PlannedTransfer] = Field(default_factory=list)
+    copies: list[PlannedCopy] = Field(default_factory=list)
     reorders: list[PlannedPackReorder] = Field(default_factory=list)
     metadata_updates: list[PlannedMetadataUpdate] = Field(default_factory=list)
     removals: list[dict[str, str]] = Field(default_factory=list)
@@ -218,12 +337,23 @@ class ApplyPlanResponse(BaseModel):
 
 class ApplyJobStatus(BaseModel):
     job_id: str
-    status: Literal["pending", "running", "completed", "failed"]
+    status: Literal["pending", "running", "completed", "failed", "partial"]
     phase: str = "init"
     progress: float = 0.0
     completed_ops: int = 0
     total_ops: int = 0
     logs: list[str] = Field(default_factory=list)
     error: str | None = None
+    backup_id: str | None = None
     backup_path: str | None = None
+    can_retry: bool = False
+    failed_ops: list[dict[str, Any]] = Field(default_factory=list)
     result_summary: dict[str, Any] | None = None
+
+
+class BackupSummary(BaseModel):
+    backup_id: str
+    timestamp: str
+    packs: list[str]
+    sticker_count: int
+    reason: str = "pre-sync"

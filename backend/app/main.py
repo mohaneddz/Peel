@@ -3,9 +3,9 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .analysis_service import analysis_service
@@ -18,19 +18,34 @@ from .models import (
     AuthStatusResponse,
     AutoSortRequest,
     AutoSortResponse,
+    BackupSummary,
+    CheckShortNameResponse,
+    CreateCollectionRequest,
+    CreatePackRequest,
     CredentialsStartRequest,
     CredentialsVerifyRequest,
     DuplicateGroup,
     DuplicateMatch,
     DuplicatesRequest,
+    DuplicatePackRequest,
+    ImportPackRequest,
     LoadedPack,
     LoadPacksRequest,
     LocalAuthRequest,
+    MergePacksRequest,
     PackSummary,
+    RenamePackRequest,
+    RetainDuplicateRequest,
     SessionStringAuthRequest,
+    SetCoverFromStickerRequest,
     SimilarRequest,
+    SplitPackRequest,
     StickerAnalysis,
+    StudioStateResponse,
+    ToggleFavouriteRequest,
+    UpdateCollectionRequest,
 )
+from .studio_state_service import studio_state_service
 from .telegram_service import telegram_manager
 
 
@@ -42,7 +57,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Peel — Stickers. Sorted. API",
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -105,7 +120,7 @@ async def auth_logout():
     return {"ok": True}
 
 
-# --- Pack & Media Endpoints ---
+# --- Pack Management & Media Endpoints ---
 
 @app.get("/api/packs", response_model=list[PackSummary])
 async def list_packs():
@@ -125,6 +140,131 @@ async def load_packs(req: LoadPacksRequest):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.get("/api/packs/check-short-name", response_model=CheckShortNameResponse)
+async def check_short_name(short_name: str):
+    try:
+        avail = await telegram_manager.check_short_name(short_name)
+        return CheckShortNameResponse(short_name=short_name, available=avail)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/packs/suggest-short-name")
+async def suggest_short_name(title: str):
+    try:
+        return {"short_name": await telegram_manager.suggest_short_name(title)}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/packs/create", response_model=LoadedPack)
+async def create_pack(req: CreatePackRequest):
+    try:
+        return await telegram_manager.create_pack(req.title, req.short_name, req.seed_doc_ids)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/packs/import", response_model=LoadedPack)
+async def import_pack(req: ImportPackRequest):
+    try:
+        return await telegram_manager.import_pack_from_url(req.url_or_short_name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/packs/merge")
+async def merge_packs(req: MergePacksRequest):
+    try:
+        return await telegram_manager.merge_packs(
+            req.source_short_names,
+            req.target_short_name,
+            delete_sources=req.delete_sources,
+            overflow_new_title=req.overflow_new_title,
+            overflow_new_short_name=req.overflow_new_short_name,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/packs/{short_name}/rename", response_model=LoadedPack)
+async def rename_pack(short_name: str, req: RenamePackRequest):
+    try:
+        return await telegram_manager.rename_pack(short_name, req.title)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/packs/{short_name}")
+async def delete_pack(short_name: str):
+    try:
+        return await telegram_manager.delete_pack(short_name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/packs/{short_name}/duplicate", response_model=LoadedPack)
+async def duplicate_pack(short_name: str, req: DuplicatePackRequest):
+    try:
+        return await telegram_manager.duplicate_pack(short_name, req.new_title, req.new_short_name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/packs/{short_name}/split")
+async def split_pack(short_name: str, req: SplitPackRequest):
+    try:
+        return await telegram_manager.split_pack(
+            short_name,
+            req.doc_ids,
+            req.new_title,
+            req.new_short_name,
+            remove_from_source=req.remove_from_source,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/packs/{short_name}/cover/upload", response_model=LoadedPack)
+async def upload_pack_cover(short_name: str, file: UploadFile = File(...)):
+    try:
+        data = await file.read()
+        if not data:
+            raise ValueError("Uploaded image file is empty.")
+        return await telegram_manager.set_pack_cover_from_image(short_name, data)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/packs/{short_name}/cover/sticker", response_model=LoadedPack)
+async def set_pack_cover_sticker(short_name: str, req: SetCoverFromStickerRequest):
+    try:
+        return await telegram_manager.set_pack_cover_from_sticker(short_name, req.doc_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/packs/{short_name}/cover", response_model=LoadedPack)
+async def reset_pack_cover(short_name: str):
+    try:
+        return await telegram_manager.reset_pack_cover(short_name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/packs/{short_name}/export")
+async def export_pack(short_name: str):
+    try:
+        zip_bytes = await telegram_manager.export_pack_zip(short_name)
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{short_name}.zip"'},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/api/packs/{short_name}/icon")
 async def get_pack_icon(short_name: str):
     path = await telegram_manager.get_pack_icon_path(short_name)
@@ -133,7 +273,7 @@ async def get_pack_icon(short_name: str):
     return FileResponse(
         path,
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "public, max-age=3600"},
     )
 
 
@@ -152,6 +292,64 @@ async def get_media(doc_id: str):
     )
 
 
+@app.get("/api/media/{doc_id}/original")
+async def get_original_media(doc_id: str, download: bool = False):
+    path = telegram_manager.get_original_media_path(doc_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Original sticker file not cached")
+    ext = path.suffix.lower()
+    media_type = {
+        ".webp": "image/webp",
+        ".png": "image/png",
+        ".webm": "video/webm",
+        ".tgs": "application/x-tgsticker",
+    }.get(ext, "application/octet-stream")
+    headers = {"Cache-Control": "public, max-age=86400"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="sticker_{doc_id}{ext}"'
+    return FileResponse(path, media_type=media_type, headers=headers)
+
+
+@app.get("/api/media/{doc_id}/lottie")
+async def get_lottie_json(doc_id: str):
+    data = telegram_manager.get_lottie_json(doc_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Animated .tgs sticker not found")
+    return JSONResponse(content=data)
+
+
+# --- Virtual Collections & Local State ---
+
+@app.get("/api/studio/state", response_model=StudioStateResponse)
+async def get_studio_state():
+    return studio_state_service.get_state()
+
+
+@app.post("/api/studio/favourites/toggle", response_model=StudioStateResponse)
+async def toggle_favourite(req: ToggleFavouriteRequest):
+    return studio_state_service.toggle_favourite(req.doc_id)
+
+
+@app.post("/api/studio/collections", response_model=StudioStateResponse)
+async def create_collection(req: CreateCollectionRequest):
+    return studio_state_service.create_collection(req.name, req.color, req.doc_ids)
+
+
+@app.patch("/api/studio/collections/{collection_id}", response_model=StudioStateResponse)
+async def update_collection(collection_id: str, req: UpdateCollectionRequest):
+    return studio_state_service.update_collection(collection_id, req.name, req.color, req.doc_ids)
+
+
+@app.delete("/api/studio/collections/{collection_id}", response_model=StudioStateResponse)
+async def delete_collection(collection_id: str):
+    return studio_state_service.delete_collection(collection_id)
+
+
+@app.post("/api/studio/retained-duplicates", response_model=StudioStateResponse)
+async def set_retained_duplicate(req: RetainDuplicateRequest):
+    return studio_state_service.set_retained_duplicate(req.doc_ids, req.retained)
+
+
 # --- Visual Analysis & Auto-Sort Endpoints ---
 
 @app.post("/api/analyze", response_model=dict[str, StickerAnalysis])
@@ -165,7 +363,11 @@ async def analyze_stickers(req: AnalyzeRequest):
 @app.post("/api/analyze/duplicates", response_model=list[DuplicateGroup])
 async def find_duplicates(req: DuplicatesRequest):
     try:
-        return analysis_service.find_duplicates(req.doc_ids, threshold=req.threshold)
+        return analysis_service.find_duplicates(
+            req.doc_ids,
+            threshold=req.threshold,
+            include_meme_variations=req.include_meme_variations,
+        )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -186,7 +388,7 @@ async def auto_sort(req: AutoSortRequest):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-# --- Apply Engine Endpoints ---
+# --- Sync / Apply & Backups Endpoints ---
 
 @app.post("/api/apply/plan", response_model=ApplyPlanResponse)
 async def build_apply_plan(req: ApplyPlanRequest):
@@ -212,7 +414,28 @@ async def get_apply_job(job_id: str):
     return job
 
 
-# Serve built frontend if present (production single-server mode)
+@app.post("/api/apply/jobs/{job_id}/retry", response_model=ApplyJobStatus)
+async def retry_apply_job(job_id: str):
+    try:
+        return await apply_service.retry_job(job_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/backups", response_model=list[BackupSummary])
+async def list_backups():
+    return apply_service.list_backups()
+
+
+@app.post("/api/backups/{backup_id}/restore")
+async def restore_backup(backup_id: str):
+    try:
+        return await apply_service.restore_backup(backup_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# Serve built frontend if present
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if FRONTEND_DIST.is_dir():
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="frontend")

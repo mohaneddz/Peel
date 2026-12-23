@@ -21,7 +21,46 @@ from .models import (
     DuplicateMatch,
     StickerAnalysis,
 )
+from .studio_state_service import studio_state_service
 from .telegram_service import CACHE_DIR, telegram_manager
+
+
+def _normalize_text_tokens(text: str) -> set[str]:
+    cleaned = "".join(ch.lower() if ch.isalnum() or ch.isspace() else " " for ch in (text or ""))
+    return {t for t in cleaned.split() if len(t) >= 2}
+
+
+def _texts_meaningfully_differ(t1: str, t2: str) -> bool:
+    tok1 = _normalize_text_tokens(t1)
+    tok2 = _normalize_text_tokens(t2)
+    if not tok1 and not tok2:
+        return False
+    if bool(tok1) != bool(tok2):
+        # One has caption text and the other has none -> meme variation!
+        return True
+    inter = len(tok1 & tok2)
+    union = len(tok1 | tok2)
+    jaccard = inter / max(union, 1)
+    return jaccard < 0.55
+
+
+EMOTION_BUCKETS: list[tuple[str, set[str]]] = [
+    ("laugh", {"😂", "🤣", "😆", "😹", "💀", "☠️", "😭", "😜", "🤪", "🤡"}),
+    ("love", {"❤️", "😍", "🥰", "😘", "💖", "💕", "🥺", "🫶", "🤗", "😊", "☺️"}),
+    ("shock", {"😱", "🤯", "😳", "😮", "😲", "😨", "🙀", "👀", "❗", "❓"}),
+    ("cool", {"😎", "😏", "🔥", "💯", "👑", "✨", "💪", "👍", "🤝", "🫡", "🗿"}),
+    ("angry", {"😡", "🤬", "😠", "😤", "💢", "👊", "🙄", "😒", "🤨"}),
+    ("sad", {"😢", "😔", "😞", "💔", "😿", "😩", "😫", "🫠"}),
+    ("think", {"🤔", "🧐", "😶", "😐", "😑", "😬", "🫤", "🤷"}),
+]
+
+
+def _emotion_rank(emojis: list[str]) -> int:
+    norm = {e.replace("\ufe0f", "") for e in emojis}
+    for idx, (_, bucket) in enumerate(EMOTION_BUCKETS):
+        if any(e in bucket or (e + "\ufe0f") in bucket for e in norm):
+            return idx
+    return len(EMOTION_BUCKETS)
 
 ANALYSIS_CACHE_FILE = CACHE_DIR / "analysis_cache.json"
 EMBEDDINGS_CACHE_FILE = CACHE_DIR / "embeddings_cache.npz"
@@ -373,14 +412,18 @@ class AnalysisService:
         # Blend perceptual hash (exact/crop/recompression dupes) + visual embedding (template/near-dupes)
         return round(0.55 * hash_sim + 0.45 * cos_sim, 4)
 
-    def find_duplicates(self, doc_ids: list[str], threshold: float = 0.84) -> list[DuplicateGroup]:
-        self.analyze_batch(doc_ids, run_ocr=False)
+    def find_duplicates(
+        self,
+        doc_ids: list[str],
+        threshold: float = 0.84,
+        include_meme_variations: bool = True,
+    ) -> list[DuplicateGroup]:
+        self.analyze_batch(doc_ids, run_ocr=True)
         unique_ids = list(dict.fromkeys(doc_ids))
         n = len(unique_ids)
         if n < 2:
             return []
 
-        # Fast vectorized cosine pre-filter + exact hash check
         parent = list(range(n))
 
         def find(x: int) -> int:
@@ -396,7 +439,6 @@ class AnalysisService:
 
         pair_scores: dict[tuple[int, int], float] = {}
 
-        # Build embedding matrix for instant matrix multiply
         valid_indices = [i for i, did in enumerate(unique_ids) if did in self._embeddings]
         cos_mat: np.ndarray | None = None
         index_to_pos = {idx: pos for pos, idx in enumerate(valid_indices)}
@@ -426,7 +468,6 @@ class AnalysisService:
                     if p2 is not None:
                         cos_sim = float(cos_mat[p1, p2])
 
-                # Exact perceptual match OR high blended similarity
                 sim = max(hash_sim if hash_sim >= 0.92 else 0.0, 0.55 * hash_sim + 0.45 * cos_sim)
                 if sim >= threshold:
                     union(i, j)
@@ -443,6 +484,7 @@ class AnalysisService:
                 continue
             max_sim = 0.0
             member_scores: list[DuplicateMatch] = []
+            member_ids = [unique_ids[a] for a in idx_list]
             for a in idx_list:
                 best_for_a = 0.0
                 for b in idx_list:
@@ -458,15 +500,49 @@ class AnalysisService:
                         max_sim = sc
                 member_scores.append(DuplicateMatch(doc_id=unique_ids[a], similarity=round(best_for_a, 3)))
             member_scores.sort(key=lambda m: m.similarity, reverse=True)
+
+            # Distinguish meme caption variations from true duplicates!
+            texts = [self._meta_cache.get(did, {}).get("detected_text", "") for did in member_ids]
+            text_differs = False
+            for t_i in range(len(texts)):
+                for t_j in range(t_i + 1, len(texts)):
+                    if _texts_meaningfully_differ(texts[t_i], texts[t_j]):
+                        text_differs = True
+                        break
+                if text_differs:
+                    break
+
+            if text_differs:
+                kind = "meme_variation"
+            elif max_sim >= 0.95:
+                kind = "exact_duplicate"
+            else:
+                kind = "near_duplicate"
+
+            if kind == "meme_variation" and not include_meme_variations:
+                continue
+
+            is_retained = studio_state_service.is_group_retained(member_ids)
             groups.append(
                 DuplicateGroup(
                     id=f"dup-{unique_ids[idx_list[0]]}",
                     max_similarity=round(max_sim, 3),
+                    kind=kind,  # type: ignore[arg-type]
+                    text_differs=text_differs,
+                    is_retained=is_retained,
                     members=member_scores,
                 )
             )
 
-        groups.sort(key=lambda g: (g.max_similarity, len(g.members)), reverse=True)
+        # Put un-retained true duplicates first, then variations, then retained
+        groups.sort(
+            key=lambda g: (
+                0 if not g.is_retained else 1,
+                0 if g.kind == "exact_duplicate" else (1 if g.kind == "near_duplicate" else 2),
+                -g.max_similarity,
+                -len(g.members),
+            )
+        )
         return groups
 
     def find_similar(self, target_doc_id: str, candidate_doc_ids: list[str], top_k: int = 12) -> list[DuplicateMatch]:
@@ -572,8 +648,21 @@ class AnalysisService:
         with_text = [d for d in doc_ids if self._meta_cache.get(d, {}).get("has_text", False)]
         return self._order_by_similarity_chain(no_text) + self._order_by_similarity_chain(with_text)
 
+    def _order_by_emotion(self, doc_ids: list[str], emojis_by_doc: dict[str, list[str]]) -> list[str]:
+        buckets: dict[int, list[str]] = {}
+        for did in doc_ids:
+            r = _emotion_rank(emojis_by_doc.get(did, []))
+            buckets.setdefault(r, []).append(did)
+        out: list[str] = []
+        for rank in sorted(buckets.keys()):
+            out.extend(self._order_by_similarity_chain(buckets[rank]))
+        return out
+
     def auto_sort(self, req: AutoSortRequest) -> AutoSortResponse:
         all_ids = [did for p in req.packs for did in p.doc_ids]
+        all_emojis: dict[str, list[str]] = {}
+        for p in req.packs:
+            all_emojis.update(p.emojis_by_doc)
         self.analyze_batch(all_ids, run_ocr=True)
         warnings: list[str] = []
         cluster_map: dict[str, int] = {}
@@ -594,6 +683,8 @@ class AnalysisService:
                 return self._order_by_color_spectrum(ids)
             if req.strategy == "text_split":
                 return self._order_by_text_split(ids)
+            if req.strategy == "emotion":
+                return self._order_by_emotion(ids, all_emojis)
             return ids
 
         if req.scope == "per_pack":
