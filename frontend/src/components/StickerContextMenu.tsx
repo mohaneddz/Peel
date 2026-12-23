@@ -65,14 +65,14 @@ export const StickerContextMenu: React.FC<StickerContextMenuProps> = ({
   }, [onClose]);
 
   const ownedTargets = allPacks.filter((p) => p.is_owned && p.short_name !== pack.short_name);
-  const left = Math.min(x, window.innerWidth - 236);
+  const left = Math.min(x, window.innerWidth - 256);
   const top = Math.min(y, window.innerHeight - 360);
 
   return (
     <div
       style={{ left, top }}
       onClick={(e) => e.stopPropagation()}
-      className="fixed z-50 w-56 rounded-2xl bg-[#151519]/98 backdrop-blur-xl border border-white/[0.12] shadow-[0_18px_50px_rgba(0,0,0,0.8)] py-1.5 text-xs text-[#E2E4DC]"
+      className="fixed z-50 w-60 overflow-hidden rounded-2xl bg-[#151519]/98 backdrop-blur-xl border border-white/[0.12] shadow-[0_18px_50px_rgba(0,0,0,0.8)] py-1.5 text-xs text-[#E2E4DC]"
     >
       <button
         type="button"
@@ -138,7 +138,7 @@ export const StickerContextMenu: React.FC<StickerContextMenuProps> = ({
       {ownedTargets.length > 0 && (
         <div className="px-3 py-1 space-y-1.5">
           {pack.is_owned && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2.5 min-w-0">
               <FolderInput className="w-3.5 h-3.5 text-[#9C9E96] shrink-0" />
               <select
                 defaultValue=""
@@ -148,7 +148,7 @@ export const StickerContextMenu: React.FC<StickerContextMenuProps> = ({
                     onClose();
                   }
                 }}
-                className="flex-1 bg-[#0E0E11] border border-white/[0.09] rounded-lg px-2 py-1 text-[11px] text-white cursor-pointer"
+                className="flex-1 min-w-0 w-full truncate bg-[#0E0E11] border border-white/[0.09] hover:border-white/[0.18] rounded-lg px-2 py-1 text-[11px] text-white cursor-pointer focus:outline-none focus:border-[#D7FA79]/70"
               >
                 <option value="" disabled>Move to pack...</option>
                 {ownedTargets.map((p) => (
@@ -160,7 +160,7 @@ export const StickerContextMenu: React.FC<StickerContextMenuProps> = ({
             </div>
           )}
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <CopyPlus className="w-3.5 h-3.5 text-[#D7FA79] shrink-0" />
             <select
               defaultValue=""
@@ -170,7 +170,7 @@ export const StickerContextMenu: React.FC<StickerContextMenuProps> = ({
                   onClose();
                 }
               }}
-              className="flex-1 bg-[#0E0E11] border border-white/[0.09] rounded-lg px-2 py-1 text-[11px] text-white cursor-pointer"
+              className="flex-1 min-w-0 w-full truncate bg-[#0E0E11] border border-white/[0.09] hover:border-white/[0.18] rounded-lg px-2 py-1 text-[11px] text-white cursor-pointer focus:outline-none focus:border-[#D7FA79]/70"
             >
               <option value="" disabled>Copy to pack...</option>
               {ownedTargets.map((p) => (
@@ -195,7 +195,7 @@ export const StickerContextMenu: React.FC<StickerContextMenuProps> = ({
       )}
 
       <a
-        href={`/api/media/${sticker.doc_id}/original?download=true`}
+        href={`/api/media/${sticker.doc_id}/original?download=true&pack=${encodeURIComponent(pack.short_name)}`}
         download
         onClick={onClose}
         className="w-full px-3 py-1.5 hover:bg-white/[0.07] flex items-center gap-2.5 text-left"
