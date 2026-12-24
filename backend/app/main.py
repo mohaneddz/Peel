@@ -103,6 +103,14 @@ async def multi_user_session_middleware(request: Request, call_next):
     try:
         return await call_next(request)
     finally:
+        # Disconnect Telethon cleanly at the end of every serverless request so
+        # two Vercel Lambda instances (different AWS IPs) NEVER hold simultaneous
+        # connections for the same StringSession (prevents AuthKeyDuplicatedError!).
+        if not request.url.path.startswith("/api/health"):
+            try:
+                await mgr.disconnect()
+            except Exception:
+                pass
         reset_current_manager(ctx_token)
 
 

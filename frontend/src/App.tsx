@@ -381,7 +381,7 @@ export function App() {
       // First apply any already-cached thumbs instantly
       const instantHits: Record<string, string> = {};
       const jobs: Array<{ slug: string; docIds: string[] }> = [];
-      const CHUNK = 30;
+      const CHUNK = 45;
       for (const p of loadedPacks) {
         const missing: string[] = [];
         for (const s of p.stickers) {
@@ -401,12 +401,11 @@ export function App() {
       }
       if (jobs.length === 0) return;
 
-      // Run 3 concurrent batch workers so visible packs snap in < 1s
-      let cursor = 0;
+      // Run sequentially (1 worker, 45 stickers/batch) so serverless Lambdas on
+      // different outbound IPs NEVER connect simultaneously with the same Telegram session!
       const worker = async () => {
-        while (cursor < jobs.length) {
+        for (const job of jobs) {
           if (thumbStreamTokenRef.current !== token) return;
-          const job = jobs[cursor++];
           try {
             const res = await api.fetchPackThumbs(job.slug, job.docIds);
             if (thumbStreamTokenRef.current !== token) return;
@@ -421,7 +420,7 @@ export function App() {
           }
         }
       };
-      await Promise.all([worker(), worker(), worker()]);
+      await worker();
     },
     [applyThumbMap]
   );
