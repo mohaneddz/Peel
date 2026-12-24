@@ -2,6 +2,8 @@
 
 # peel.
 
+**Documentation:** [docs.mohaned.space/peel](https://docs.mohaned.space/peel)
+
 **Stickers. Sorted.** Peel is a tactile, visual web studio for organizing, deduplicating, analyzing, auto-sorting, and syncing Telegram sticker packs without touching sticker creation or image editing.
 
 Connect your Telegram account, load all your packs side-by-side, drag and drop stickers across packs, catch exact and near-duplicates, search semantically by color, emoji, or OCR text, auto-organize into balanced packs, export shareable pack posters, and sync minimal diffs safely back to Telegram.
