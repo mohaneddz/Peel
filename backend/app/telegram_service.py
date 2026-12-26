@@ -594,13 +594,13 @@ class TelegramManager:
     async def load_packs(self, short_names: list[str], force_refresh: bool = False) -> list[LoadedPack]:
         async with self.lock:
             client = await self._require_client_unlocked()
-            slots = asyncio.Semaphore(5)
+        slots = asyncio.Semaphore(5)
 
-            async def load(slug: str) -> LoadedPack:
-                async with slots:
-                    return await self._load_single_pack_unlocked(client, slug, force_refresh=force_refresh)
+        async def load(slug: str) -> LoadedPack:
+            async with slots:
+                return await self._load_single_pack_unlocked(client, slug, force_refresh=force_refresh)
 
-            return list(await asyncio.gather(*(load(slug) for slug in short_names)))
+        return list(await asyncio.gather(*(load(slug) for slug in short_names)))
 
     async def import_pack_from_url(self, url_or_slug: str) -> LoadedPack:
         slug = parse_pack_slug(url_or_slug)
