@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -54,6 +54,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api';
+import { clearCache, readCached, readCachedThumbs, writeCached, writeCachedThumbs } from './localCache';
 import { exportPackAsPosterPng } from './packPosterExport';
 import {
   ensurePixelColors,
@@ -61,15 +62,10 @@ import {
   saveAiCaptions,
   scoreStickerSemantic,
 } from './semanticSearch';
-import { ApplyModal } from './components/ApplyModal';
 import { AuthScreen } from './components/AuthScreen';
-import { AutoOrganizePage } from './components/AutoOrganizePage';
-import { AutoSortModal } from './components/AutoSortModal';
 import { BoardColumn } from './components/BoardColumn';
-import { DuplicatesPage } from './components/DuplicatesPage';
-import { FullPreviewModal } from './components/FullPreviewModal';
+import { BoardSkeleton } from './components/BoardSkeleton';
 import { InspectorPanel } from './components/InspectorPanel';
-import { PackActionsModal } from './components/PackActionsModal';
 import { PackSelectorModal } from './components/PackSelectorModal';
 import {
   PeelCornerPeek,
@@ -91,6 +87,37 @@ import type {
   StickerItem,
   StudioStateResponse,
 } from './types';
+
+const loadApplyModal = () => import('./components/ApplyModal');
+const ApplyModal = React.lazy(() => loadApplyModal().then((m) => ({ default: m.ApplyModal })));
+const loadAutoOrganizePage = () => import('./components/AutoOrganizePage');
+const AutoOrganizePage = React.lazy(() => loadAutoOrganizePage().then((m) => ({ default: m.AutoOrganizePage })));
+const loadAutoSortModal = () => import('./components/AutoSortModal');
+const AutoSortModal = React.lazy(() => loadAutoSortModal().then((m) => ({ default: m.AutoSortModal })));
+const loadDuplicatesPage = () => import('./components/DuplicatesPage');
+const DuplicatesPage = React.lazy(() => loadDuplicatesPage().then((m) => ({ default: m.DuplicatesPage })));
+const loadFullPreviewModal = () => import('./components/FullPreviewModal');
+const FullPreviewModal = React.lazy(() => loadFullPreviewModal().then((m) => ({ default: m.FullPreviewModal })));
+const loadPackActionsModal = () => import('./components/PackActionsModal');
+const PackActionsModal = React.lazy(() => loadPackActionsModal().then((m) => ({ default: m.PackActionsModal })));
+
+/** Fetch the split screens once the browser is idle, so opening one is still instant. */
+function prefetchScreens(): void {
+  const fetchAll = () => [loadApplyModal, loadAutoOrganizePage, loadAutoSortModal, loadDuplicatesPage, loadFullPreviewModal, loadPackActionsModal].forEach((load) => void load());
+  if ('requestIdleCallback' in window) window.requestIdleCallback(fetchAll);
+  else setTimeout(fetchAll, 2000);
+}
+
+const LS_AUTH = 'peel_auth_v1';
+
+/** The last signed-in account, shown while the server confirms it is still signed in. */
+function readRememberedAuth(): AuthStatusResponse | null {
+  try {
+    return JSON.parse(localStorage.getItem(LS_AUTH) || 'null');
+  } catch {
+    return null;
+  }
+}
 
 const CLUSTER_COLORS = [
   '#D7FA79', '#f472b6', '#38bdf8', '#34d399', '#fbbf24',
@@ -151,13 +178,16 @@ function loadPrefs() {
 export function App() {
   const initialPrefs = useMemo(() => loadPrefs(), []);
 
-  const [auth, setAuth] = useState<AuthStatusResponse | null>(null);
-  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [auth, setAuth] = useState<AuthStatusResponse | null>(readRememberedAuth);
+  const [checkingAuth, setCheckingAuth] = useState(() => !readRememberedAuth());
 
   const [availablePacks, setAvailablePacks] = useState<PackSummary[]>([]);
   const [showPackSelector, setShowPackSelector] = useState(false);
   const [loadingPacks, setLoadingPacks] = useState(false);
   const [restoringCount, setRestoringCount] = useState(0);
+  const [openedCount, setOpenedCount] = useState(0);
+  const [thumbProgress, setThumbProgress] = useState<{ done: number; total: number } | null>(null);
+  const hasEditsRef = useRef(false);
 
   // Live snapshot vs editable draft + undo/redo
   const [livePacks, setLivePacks] = useState<LoadedPack[]>([]);
@@ -279,28 +309,83 @@ export function App() {
     if (auth?.connected) api.getStudioState().then(setStudioState).catch(() => {});
   }, [auth?.connected, auth?.user?.id]);
 
-  // Initial auth check
+  // Initial auth check: show what this browser remembers, then confirm with the server
   useEffect(() => {
+    prefetchScreens();
+    const remembered = readRememberedAuth();
+    if (remembered) void restorePacks(remembered.user?.id);
     api
       .authStatus()
       .then((res) => {
         setAuth(res);
-        if (res.connected) void restorePacks(res.user?.id);
+        if (res.connected) {
+          localStorage.setItem(LS_AUTH, JSON.stringify(res));
+          if (!remembered || remembered.user?.id !== res.user?.id) void restorePacks(res.user?.id);
+        } else {
+          forgetBrowserCopy();
+        }
       })
-      .catch(() => setAuth({ connected: false, mode: 'none', needs_password: false }))
+      .catch(() => {
+        if (!remembered) setAuth({ connected: false, mode: 'none', needs_password: false });
+      })
       .finally(() => setCheckingAuth(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const forgetBrowserCopy = () => {
+    localStorage.removeItem(LS_AUTH);
+    thumbCacheRef.current.clear();
+    void clearCache();
+    setPacks([]);
+    setLivePacks([]);
+  };
+
+  const showCachedPacks = async (cached: LoadedPack[]) => {
+    const thumbs = await readCachedThumbs(cached.flatMap((p) => p.stickers.map((s) => s.doc_id)));
+    for (const [id, url] of Object.entries(thumbs)) thumbCacheRef.current.set(id, url);
+    const painted = cached.map((p) => ({
+      ...p,
+      stickers: p.stickers.map((s) => ({ ...s, preview_url: thumbs[s.doc_id] || s.preview_url })),
+    }));
+    setLivePacks(clonePacks(painted));
+    setPacks(clonePacks(painted));
+    setFocusedPackSlug(painted[0].short_name);
+  };
+
+  /** Check the cached board against Telegram, without undoing anything edited in the meantime. */
+  const refreshQuietly = async (slugs: string[]) => {
+    try {
+      const fresh = await api.loadPacks(slugs);
+      if (!hasEditsRef.current) {
+        const painted = fresh.map((p) => ({
+          ...p,
+          stickers: p.stickers.map((s) => ({ ...s, preview_url: thumbCacheRef.current.get(s.doc_id) || s.preview_url })),
+        }));
+        setLivePacks(clonePacks(painted));
+        setPacks(clonePacks(painted));
+      }
+      void streamPackThumbs(fresh);
+      offerSavedDraft(slugs);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to refresh packs');
+      return false;
+    }
+  };
 
   // Saved packs are opened straight away; the full list only feeds the selector and can arrive later
   const restorePacks = async (userId?: number) => {
     const saved = getSavedPackSlugs(userId);
     setRestoringCount(saved.length);
-    const opening = saved.length > 0 ? handleLoadPacks(saved, false, userId) : Promise.resolve(false);
+    const cached = userId ? await readCached<LoadedPack[]>(`packs:${userId}`) : null;
+    const usable = cached && cached.length > 0 && saved.every((slug) => cached.some((p) => p.short_name === slug));
+    if (usable) await showCachedPacks(cached);
+    const opening = saved.length === 0 ? Promise.resolve(false) : usable ? refreshQuietly(saved) : handleLoadPacks(saved, false, userId);
     try {
       const list = await api.listPacks();
       setAvailablePacks(list);
-      if (!(await opening)) {
+      // With a cached board on screen, a failed refresh only needs its error message
+      if (!(await opening) && !usable) {
         // A saved pack may have been deleted since the last visit
         const owned = new Set(list.map((item) => item.short_name));
         const stillThere = saved.filter((slug) => owned.has(slug));
@@ -319,11 +404,13 @@ export function App() {
 
   const handleConnected = async (status: AuthStatusResponse) => {
     setAuth(status);
+    localStorage.setItem(LS_AUTH, JSON.stringify(status));
     await restorePacks(status.user?.id);
   };
 
   const handleLogout = async () => {
     await api.authLogout();
+    forgetBrowserCopy();
     setAuth({ connected: false, mode: 'none', needs_password: false });
     setPacks([]);
     setLivePacks([]);
@@ -409,6 +496,9 @@ export function App() {
       }
       if (jobs.length === 0) return;
 
+      const total = jobs.reduce((sum, job) => sum + job.docIds.length, 0);
+      let done = 0;
+      setThumbProgress({ done, total });
       let cursor = 0;
       const worker = async () => {
         while (cursor < jobs.length) {
@@ -417,7 +507,10 @@ export function App() {
           try {
             const res = await api.fetchPackThumbs(job.slug, job.docIds);
             if (thumbStreamTokenRef.current !== token) return;
-            if (res?.thumbs) applyThumbMap(res.thumbs);
+            if (res?.thumbs) {
+              applyThumbMap(res.thumbs);
+              void writeCachedThumbs(res.thumbs);
+            }
           } catch {
             // fallback: let individual self-healing URLs handle any failed chunk
             const fallback: Record<string, string> = {};
@@ -426,17 +519,42 @@ export function App() {
             }
             if (thumbStreamTokenRef.current === token) applyThumbMap(fallback);
           }
+          done += job.docIds.length;
+          if (thumbStreamTokenRef.current === token) setThumbProgress({ done, total });
         }
       };
       await Promise.all(Array.from({ length: WORKERS }, worker));
+      if (thumbStreamTokenRef.current === token) setThumbProgress(null);
     },
     [applyThumbMap]
   );
 
+  const offerSavedDraft = (shortNames: string[]) => {
+    try {
+      const savedRaw = localStorage.getItem(LS_DRAFT);
+      if (!savedRaw) return;
+      const saved = JSON.parse(savedRaw);
+      if (saved.key === shortNames.slice().sort().join(',') && Array.isArray(saved.packs)) {
+        setSavedDraftBanner({ packs: saved.packs, removed: saved.removed || [] });
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const handleLoadPacks = async (shortNames: string[], forceRefresh = false, explicitUserId?: number) => {
     setLoadingPacks(true);
     try {
-      const loaded = await api.loadPacks(shortNames, forceRefresh);
+      setOpenedCount(0);
+      const loaded = (
+        await Promise.all(
+          shortNames.map(async (slug) => {
+            const opened = await api.loadPacks([slug], forceRefresh);
+            setOpenedCount((count) => count + 1);
+            return opened;
+          })
+        )
+      ).flat();
       savePackSlugs(
         loaded.map((p) => p.short_name),
         explicitUserId ?? auth?.user?.id
@@ -455,19 +573,7 @@ export function App() {
       // Stream batched tiny thumbnails immediately
       void streamPackThumbs(loaded);
 
-      // Check for matching auto-saved local draft
-      try {
-        const savedRaw = localStorage.getItem(LS_DRAFT);
-        if (savedRaw) {
-          const saved = JSON.parse(savedRaw);
-          const loadedKey = shortNames.slice().sort().join(',');
-          if (saved.key === loadedKey && Array.isArray(saved.packs)) {
-            setSavedDraftBanner({ packs: saved.packs, removed: saved.removed || [] });
-          }
-        }
-      } catch {
-        // ignore
-      }
+      offerSavedDraft(shortNames);
 
       const allIds = loaded.flatMap((p) => p.stickers.map((s) => s.doc_id));
       showToast(`Loaded ${loaded.length} pack${loaded.length === 1 ? '' : 's'} (${allIds.length} stickers)`);
@@ -484,6 +590,24 @@ export function App() {
       setLoadingPacks(false);
     }
   };
+
+  useEffect(() => {
+    hasEditsRef.current = historyPast.length > 0 || historyFuture.length > 0;
+  }, [historyPast, historyFuture]);
+
+  // Cache what Telegram holds (never the unsaved draft), without the thumbnails stored separately
+  useEffect(() => {
+    const userId = auth?.user?.id;
+    if (!userId || livePacks.length === 0) return;
+    const timer = setTimeout(() => {
+      const slim = livePacks.map((p) => ({
+        ...p,
+        stickers: p.stickers.map((s) => (s.preview_url.startsWith('data:') ? { ...s, preview_url: '' } : s)),
+      }));
+      void writeCached(`packs:${userId}`, slim);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [auth?.user?.id, livePacks]);
 
   // Keep loaded pack selection persisted across reloads (including newly created/imported/deleted packs)
   useEffect(() => {
@@ -1184,10 +1308,30 @@ export function App() {
   };
 
   // Virtual Collections & Favourites handlers
-  const handleToggleFav = async (docId: string) => {
-    const updated = await api.toggleFavourite(docId);
-    setStudioState(updated);
+  /** Show a studio change at once; if the server refuses it, reload the real state. */
+  const saveStudio = async (
+    optimistic: (state: StudioStateResponse) => StudioStateResponse,
+    request: () => Promise<StudioStateResponse>
+  ) => {
+    setStudioState(optimistic);
+    try {
+      setStudioState(await request());
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save that change');
+      api.getStudioState().then(setStudioState).catch(() => {});
+    }
   };
+
+  const handleToggleFav = (docId: string) =>
+    saveStudio(
+      (state) => ({
+        ...state,
+        favourites: state.favourites.includes(docId)
+          ? state.favourites.filter((id) => id !== docId)
+          : [...state.favourites, docId],
+      }),
+      () => api.toggleFavourite(docId)
+    );
 
   const handleCreateCollection = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1210,9 +1354,14 @@ export function App() {
       .map((k) => stickerLookup.get(k)?.sticker.doc_id)
       .filter((x): x is string => Boolean(x));
     const merged = Array.from(new Set([...col.doc_ids, ...docIds]));
-    const updated = await api.updateCollection(collectionId, { doc_ids: merged });
-    setStudioState(updated);
     showToast(`Added ${docIds.length} sticker(s) to "${col.name}"`);
+    await saveStudio(
+      (state) => ({
+        ...state,
+        collections: state.collections.map((c) => (c.id === collectionId ? { ...c, doc_ids: merged } : c)),
+      }),
+      () => api.updateCollection(collectionId, { doc_ids: merged })
+    );
   };
 
   if (checkingAuth) {
@@ -1544,10 +1693,12 @@ export function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={async () => {
-                            const updated = await api.deleteCollection(col.id);
-                            setStudioState(updated);
+                          onClick={() => {
                             if (activeCollectionId === col.id) setNavSection('library');
+                            void saveStudio(
+                              (state) => ({ ...state, collections: state.collections.filter((c) => c.id !== col.id) }),
+                              () => api.deleteCollection(col.id)
+                            );
                           }}
                           className="p-1 mr-1 text-[#7A7C74] hover:text-rose-400 opacity-0 group-hover:opacity-100 cursor-pointer"
                         >
@@ -1846,10 +1997,10 @@ export function App() {
         )}
 
         {/* HERO HEADER */}
-        <div className="px-6 pt-5 pb-3.5 relative flex items-center justify-between gap-4 shrink-0 overflow-hidden">
+        <div className="px-6 pt-5 pb-3.5 relative flex flex-wrap items-center justify-between gap-x-4 gap-y-3 shrink-0 overflow-hidden">
           <PeelMascotWatermark className="w-44 h-28 absolute left-[42%] -top-1 hidden lg:block" />
 
-          <div className="relative z-10 min-w-0">
+          <div className="relative z-10 min-w-[16rem] flex-1">
             <div className="text-[10px] font-mono-code tracking-[0.22em] text-[#8A8C84] uppercase mb-0.5">
               {heroEyebrow}
             </div>
@@ -1862,7 +2013,7 @@ export function App() {
             <p className="text-xs text-[#9C9E96] mt-1.5">{heroSubtitle}</p>
           </div>
 
-          <div className="relative z-10 flex items-center gap-2 shrink-0">
+          <div className="relative z-10 ml-auto flex flex-wrap items-center justify-end gap-2">
             {activeFocusedPack && (
               <>
                 <button
@@ -2244,10 +2395,7 @@ export function App() {
         {/* MAIN CONTENT AREA + INSPECTOR */}
         <div className="flex-1 flex min-h-0 overflow-hidden relative">
           {packs.length === 0 && restoringCount > 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-xs text-[#9C9E96]">
-              <Loader2 className="w-6 h-6 animate-spin text-[#D7FA79]" />
-              Opening your {restoringCount} saved {restoringCount === 1 ? 'pack' : 'packs'}...
-            </div>
+            <BoardSkeleton columns={restoringCount} done={openedCount} />
           ) : packs.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-4 text-center p-8">
               <div className="w-16 h-16 rounded-2xl bg-[#D7FA79]/10 border border-[#D7FA79]/30 flex items-center justify-center">
@@ -2278,84 +2426,88 @@ export function App() {
               onDragEnd={handleDragEnd}
             >
               {navSection === 'organize' ? (
-                <AutoOrganizePage
-                  packs={visibleLoadedPacks}
-                  selectedDocIds={selectedIds
-                    .map((k) => stickerLookup.get(k)?.sticker.doc_id)
-                    .filter((x): x is string => Boolean(x))}
-                  stickerLookup={stickerLookup}
-                  analysisMap={analysisMap}
-                  onStageIntoDraft={(proposed: ProposedPack[]) => {
-                    const existingUpdates = proposed.filter((p) => !p.is_new && p.existing_short_name);
-                    if (!existingUpdates.length) {
-                      showToast('No existing packs to stage. Click Create on Telegram for new proposed packs!');
-                      return;
-                    }
-                    const next = clonePacks(packs);
-                    const allById = new Map<string, StickerItem>();
-                    for (const p of packs) {
-                      for (const s of p.stickers) allById.set(s.doc_id, { ...s });
-                    }
-                    for (const pp of existingUpdates) {
-                      const target = next.find((x) => x.short_name === pp.existing_short_name);
-                      if (!target || !target.is_owned) continue;
-                      const staged: StickerItem[] = [];
-                      for (const as of pp.stickers) {
-                        const orig = allById.get(as.doc_id);
-                        if (!orig) continue;
-                        staged.push({
-                          ...orig,
-                          pack_short_name: target.short_name,
-                          is_copy: as.is_copy,
-                          instance_id: as.is_copy
-                            ? `copy:${crypto.randomUUID().slice(0, 8)}:${orig.doc_id}`
-                            : orig.doc_id,
-                        });
+                <Suspense fallback={null}>
+                  <AutoOrganizePage
+                    packs={visibleLoadedPacks}
+                    selectedDocIds={selectedIds
+                      .map((k) => stickerLookup.get(k)?.sticker.doc_id)
+                      .filter((x): x is string => Boolean(x))}
+                    stickerLookup={stickerLookup}
+                    analysisMap={analysisMap}
+                    onStageIntoDraft={(proposed: ProposedPack[]) => {
+                      const existingUpdates = proposed.filter((p) => !p.is_new && p.existing_short_name);
+                      if (!existingUpdates.length) {
+                        showToast('No existing packs to stage. Click Create on Telegram for new proposed packs!');
+                        return;
                       }
-                      target.stickers = staged;
-                    }
-                    commitDraft(next);
-                    setNavSection('board');
-                    showToast(`Staged ${existingUpdates.length} pack(s) into your local draft!`);
-                  }}
-                  onPackCreatedLive={(created) => {
-                    setLivePacks((prev) => [...prev, created]);
-                    setPacks((prev) => [...prev, created]);
-                    api.listPacks().then(setAvailablePacks).catch(() => {});
-                  }}
-                  onAnalysisCorrected={(docId, patch) => {
-                    setAnalysisMap((prev) =>
-                      prev[docId] ? { ...prev, [docId]: { ...prev[docId], ...patch } } : prev
-                    );
-                  }}
-                  onToast={showToast}
-                />
+                      const next = clonePacks(packs);
+                      const allById = new Map<string, StickerItem>();
+                      for (const p of packs) {
+                        for (const s of p.stickers) allById.set(s.doc_id, { ...s });
+                      }
+                      for (const pp of existingUpdates) {
+                        const target = next.find((x) => x.short_name === pp.existing_short_name);
+                        if (!target || !target.is_owned) continue;
+                        const staged: StickerItem[] = [];
+                        for (const as of pp.stickers) {
+                          const orig = allById.get(as.doc_id);
+                          if (!orig) continue;
+                          staged.push({
+                            ...orig,
+                            pack_short_name: target.short_name,
+                            is_copy: as.is_copy,
+                            instance_id: as.is_copy
+                              ? `copy:${crypto.randomUUID().slice(0, 8)}:${orig.doc_id}`
+                              : orig.doc_id,
+                          });
+                        }
+                        target.stickers = staged;
+                      }
+                      commitDraft(next);
+                      setNavSection('board');
+                      showToast(`Staged ${existingUpdates.length} pack(s) into your local draft!`);
+                    }}
+                    onPackCreatedLive={(created) => {
+                      setLivePacks((prev) => [...prev, created]);
+                      setPacks((prev) => [...prev, created]);
+                      api.listPacks().then(setAvailablePacks).catch(() => {});
+                    }}
+                    onAnalysisCorrected={(docId, patch) => {
+                      setAnalysisMap((prev) =>
+                        prev[docId] ? { ...prev, [docId]: { ...prev[docId], ...patch } } : prev
+                      );
+                    }}
+                    onToast={showToast}
+                  />
+                </Suspense>
               ) : navSection === 'duplicates' ? (
-                <DuplicatesPage
-                  allDocIds={allDocIds}
-                  packs={visibleLoadedPacks}
-                  stickerLookup={stickerLookup}
-                  analysisMap={analysisMap}
-                  onRemoveSticker={(docId) => handleRemoveStickers([docId])}
-                  onPlaceAdjacent={handlePlaceAdjacent}
-                  onSmartSwapAdjacent={handleSmartSwapAdjacent}
-                  onJumpTo={(docId) => {
-                    setInspectedId(docId);
-                    const info = stickerLookup.get(docId);
-                    if (info) {
-                      setFocusedPackSlug(info.packSlug);
-                      setNavSection('pack');
-                    }
-                  }}
-                  onGroupsUpdated={setDupGroups}
-                  onRetainPair={async (ids, retained) => {
-                    const updated = await api.setRetainedDuplicate(ids, retained);
-                    setStudioState(updated);
-                    showToast(
-                      retained ? 'Remembered as intentional duplicate' : 'Removed from retained list'
-                    );
-                  }}
-                />
+                <Suspense fallback={null}>
+                  <DuplicatesPage
+                    allDocIds={allDocIds}
+                    packs={visibleLoadedPacks}
+                    stickerLookup={stickerLookup}
+                    analysisMap={analysisMap}
+                    onRemoveSticker={(docId) => handleRemoveStickers([docId])}
+                    onPlaceAdjacent={handlePlaceAdjacent}
+                    onSmartSwapAdjacent={handleSmartSwapAdjacent}
+                    onJumpTo={(docId) => {
+                      setInspectedId(docId);
+                      const info = stickerLookup.get(docId);
+                      if (info) {
+                        setFocusedPackSlug(info.packSlug);
+                        setNavSection('pack');
+                      }
+                    }}
+                    onGroupsUpdated={setDupGroups}
+                    onRetainPair={async (ids, retained) => {
+                      const updated = await api.setRetainedDuplicate(ids, retained);
+                      setStudioState(updated);
+                      showToast(
+                        retained ? 'Remembered as intentional duplicate' : 'Removed from retained list'
+                      );
+                    }}
+                  />
+                </Suspense>
               ) : navSection === 'board' ? (
                 <main
                   className={`flex-1 overflow-x-auto overflow-y-hidden px-6 pt-1 flex gap-3.5 min-w-0 ${
@@ -2695,77 +2847,81 @@ export function App() {
 
       {/* Full-Size Preview Modal (Static / Animated .tgs / Video .webm) */}
       {previewInfo && previewPack && (
-        <FullPreviewModal
-          sticker={previewInfo.sticker}
-          packTitle={previewPack.title}
-          index={previewInfo.index}
-          analysis={analysisMap[previewInfo.sticker.doc_id]}
-          isFavourite={favSet.has(previewInfo.sticker.doc_id)}
-          canSetCover={previewPack.is_owned}
-          onClose={() => setPreviewId(null)}
-          onPrev={() => {
-            const idx = flatVisibleItems.findIndex(
-              (x) => (x.sticker.instance_id || x.sticker.doc_id) === previewId
-            );
-            if (idx > 0) {
-              const prevItem = flatVisibleItems[idx - 1];
-              setPreviewId(prevItem.sticker.instance_id || prevItem.sticker.doc_id);
-            }
-          }}
-          onNext={() => {
-            const idx = flatVisibleItems.findIndex(
-              (x) => (x.sticker.instance_id || x.sticker.doc_id) === previewId
-            );
-            if (idx !== -1 && idx < flatVisibleItems.length - 1) {
-              const nextItem = flatVisibleItems[idx + 1];
-              setPreviewId(nextItem.sticker.instance_id || nextItem.sticker.doc_id);
-            }
-          }}
-          onToggleFavourite={() => handleToggleFav(previewInfo.sticker.doc_id)}
-          onSetAsCover={async () => {
-            try {
-              const updated = await api.setPackCoverSticker(
-                previewPack.short_name,
-                previewInfo.sticker.doc_id
+        <Suspense fallback={null}>
+          <FullPreviewModal
+            sticker={previewInfo.sticker}
+            packTitle={previewPack.title}
+            index={previewInfo.index}
+            analysis={analysisMap[previewInfo.sticker.doc_id]}
+            isFavourite={favSet.has(previewInfo.sticker.doc_id)}
+            canSetCover={previewPack.is_owned}
+            onClose={() => setPreviewId(null)}
+            onPrev={() => {
+              const idx = flatVisibleItems.findIndex(
+                (x) => (x.sticker.instance_id || x.sticker.doc_id) === previewId
               );
-              setLivePacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
-              setPacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
-              showToast(`Updated cover for "${previewPack.title}"`);
-            } catch (err) {
-              showToast(err instanceof Error ? err.message : 'Failed to set cover');
-            }
-          }}
-        />
+              if (idx > 0) {
+                const prevItem = flatVisibleItems[idx - 1];
+                setPreviewId(prevItem.sticker.instance_id || prevItem.sticker.doc_id);
+              }
+            }}
+            onNext={() => {
+              const idx = flatVisibleItems.findIndex(
+                (x) => (x.sticker.instance_id || x.sticker.doc_id) === previewId
+              );
+              if (idx !== -1 && idx < flatVisibleItems.length - 1) {
+                const nextItem = flatVisibleItems[idx + 1];
+                setPreviewId(nextItem.sticker.instance_id || nextItem.sticker.doc_id);
+              }
+            }}
+            onToggleFavourite={() => handleToggleFav(previewInfo.sticker.doc_id)}
+            onSetAsCover={async () => {
+              try {
+                const updated = await api.setPackCoverSticker(
+                  previewPack.short_name,
+                  previewInfo.sticker.doc_id
+                );
+                setLivePacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
+                setPacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
+                showToast(`Updated cover for "${previewPack.title}"`);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Failed to set cover');
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Pack Actions Modal */}
       {packActionTarget && (
-        <PackActionsModal
-          pack={packActionTarget.pack}
-          allPacks={packs}
-          selectedDocIds={selectedIds
-            .map((k) => stickerLookup.get(k)?.sticker.doc_id)
-            .filter((x): x is string => Boolean(x))}
-          initialTab={packActionTarget.tab}
-          onClose={() => setPackActionTarget(null)}
-          onPackUpdated={(updated) => {
-            setLivePacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
-            setPacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
-          }}
-          onPackCreated={(created) => {
-            setLivePacks((prev) => [...prev, created]);
-            setPacks((prev) => [...prev, created]);
-            api.listPacks().then(setAvailablePacks).catch(() => {});
-          }}
-          onPackDeleted={(slug) => {
-            setLivePacks((prev) => prev.filter((p) => p.short_name !== slug));
-            setPacks((prev) => prev.filter((p) => p.short_name !== slug));
-            if (focusedPackSlug === slug) setNavSection('library');
-            api.listPacks().then(setAvailablePacks).catch(() => {});
-          }}
-          onRefreshPack={handleRefreshSinglePack}
-          onToast={showToast}
-        />
+        <Suspense fallback={null}>
+          <PackActionsModal
+            pack={packActionTarget.pack}
+            allPacks={packs}
+            selectedDocIds={selectedIds
+              .map((k) => stickerLookup.get(k)?.sticker.doc_id)
+              .filter((x): x is string => Boolean(x))}
+            initialTab={packActionTarget.tab}
+            onClose={() => setPackActionTarget(null)}
+            onPackUpdated={(updated) => {
+              setLivePacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
+              setPacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
+            }}
+            onPackCreated={(created) => {
+              setLivePacks((prev) => [...prev, created]);
+              setPacks((prev) => [...prev, created]);
+              api.listPacks().then(setAvailablePacks).catch(() => {});
+            }}
+            onPackDeleted={(slug) => {
+              setLivePacks((prev) => prev.filter((p) => p.short_name !== slug));
+              setPacks((prev) => prev.filter((p) => p.short_name !== slug));
+              if (focusedPackSlug === slug) setNavSection('library');
+              api.listPacks().then(setAvailablePacks).catch(() => {});
+            }}
+            onRefreshPack={handleRefreshSinglePack}
+            onToast={showToast}
+          />
+        </Suspense>
       )}
 
       {/* Pack Selector + URL Import Modal */}
@@ -2843,39 +2999,50 @@ export function App() {
 
       {/* Auto-Sort Modal */}
       {showAutoSort && (
-        <AutoSortModal
-          packs={visibleLoadedPacks.filter((p) => p.is_owned)}
-          onClose={() => setShowAutoSort(false)}
-          onApplyDraft={handleApplyAutoSort}
-        />
+        <Suspense fallback={null}>
+          <AutoSortModal
+            packs={visibleLoadedPacks.filter((p) => p.is_owned)}
+            onClose={() => setShowAutoSort(false)}
+            onApplyDraft={handleApplyAutoSort}
+          />
+        </Suspense>
       )}
 
       {/* Sync / Backups Modal */}
       {applyModalTab && (
-        <ApplyModal
-          packs={packs}
-          livePacks={livePacks}
-          removedDocIds={removedDocIds}
-          initialTab={applyModalTab}
-          onClose={() => setApplyModalTab(null)}
-          onCompleted={() => {
-            localStorage.removeItem(LS_DRAFT);
-            const slugs = packs.map((p) => p.short_name);
-            api.loadPacks(slugs, false).then((fresh) => {
-              setLivePacks(clonePacks(fresh));
-              setPacks(clonePacks(fresh));
-              setRemovedDocIds([]);
-              setHistoryPast([]);
-              setHistoryFuture([]);
-              showToast('Synced fresh live state from Telegram!');
-            });
-          }}
-          onReloadPacks={async (slugs) => {
-            for (const s of slugs) {
-              await handleRefreshSinglePack(s);
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <ApplyModal
+            packs={packs}
+            livePacks={livePacks}
+            removedDocIds={removedDocIds}
+            initialTab={applyModalTab}
+            onClose={() => setApplyModalTab(null)}
+            onCompleted={() => {
+              localStorage.removeItem(LS_DRAFT);
+              const slugs = packs.map((p) => p.short_name);
+              api.loadPacks(slugs, false).then((fresh) => {
+                setLivePacks(clonePacks(fresh));
+                setPacks(clonePacks(fresh));
+                setRemovedDocIds([]);
+                setHistoryPast([]);
+                setHistoryFuture([]);
+                showToast('Synced fresh live state from Telegram!');
+              });
+            }}
+            onReloadPacks={async (slugs) => {
+              for (const s of slugs) {
+                await handleRefreshSinglePack(s);
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {thumbProgress && (
+        <div className="fixed bottom-16 right-6 z-40 px-3 py-2 rounded-xl bg-[#141418] border border-white/[0.1] text-[11px] font-mono-code text-[#C4C6BC] tabular-nums flex items-center gap-2 pointer-events-none">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D7FA79]" />
+          Stickers {thumbProgress.done}/{thumbProgress.total}
+        </div>
       )}
 
       {/* Peel Toast */}

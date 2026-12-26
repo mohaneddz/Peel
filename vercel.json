@@ -3,6 +3,9 @@
   "framework": null,
   "buildCommand": "cd frontend && npm install && npm run build",
   "outputDirectory": "frontend/dist",
+  "headers": [
+    { "source": "/assets/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }] }
+  ],
   "rewrites": [
     { "source": "/api/:path*", "destination": "https://pulse.tail3773eb.ts.net/api/:path*" },
     { "source": "/((?!api/|assets/|.*\\..*).*)", "destination": "/index.html" }
