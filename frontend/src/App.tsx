@@ -157,6 +157,7 @@ export function App() {
   const [availablePacks, setAvailablePacks] = useState<PackSummary[]>([]);
   const [showPackSelector, setShowPackSelector] = useState(false);
   const [loadingPacks, setLoadingPacks] = useState(false);
+  const [restoringCount, setRestoringCount] = useState(0);
 
   // Live snapshot vs editable draft + undo/redo
   const [livePacks, setLivePacks] = useState<LoadedPack[]>([]);
@@ -284,41 +285,41 @@ export function App() {
       .authStatus()
       .then((res) => {
         setAuth(res);
-        if (res.connected) {
-          api.listPacks().then((p) => {
-            setAvailablePacks(p);
-            const savedSlugs = getSavedPackSlugs(res.user?.id);
-            const availableSet = new Set(p.map((item) => item.short_name));
-            const validSaved = savedSlugs.filter((s) => availableSet.has(s));
-            if (validSaved.length > 0) {
-              void handleLoadPacks(validSaved, false, res.user?.id);
-            } else {
-              setShowPackSelector(true);
-            }
-          });
-        }
+        if (res.connected) void restorePacks(res.user?.id);
       })
       .catch(() => setAuth({ connected: false, mode: 'none', needs_password: false }))
       .finally(() => setCheckingAuth(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleConnected = async (status: AuthStatusResponse) => {
-    setAuth(status);
+  // Saved packs are opened straight away; the full list only feeds the selector and can arrive later
+  const restorePacks = async (userId?: number) => {
+    const saved = getSavedPackSlugs(userId);
+    setRestoringCount(saved.length);
+    const opening = saved.length > 0 ? handleLoadPacks(saved, false, userId) : Promise.resolve(false);
     try {
       const list = await api.listPacks();
       setAvailablePacks(list);
-      const savedSlugs = getSavedPackSlugs(status.user?.id);
-      const availableSet = new Set(list.map((item) => item.short_name));
-      const validSaved = savedSlugs.filter((s) => availableSet.has(s));
-      if (validSaved.length > 0) {
-        await handleLoadPacks(validSaved, false, status.user?.id);
-      } else {
-        setShowPackSelector(true);
+      if (!(await opening)) {
+        // A saved pack may have been deleted since the last visit
+        const owned = new Set(list.map((item) => item.short_name));
+        const stillThere = saved.filter((slug) => owned.has(slug));
+        if (stillThere.length > 0 && stillThere.length < saved.length) {
+          await handleLoadPacks(stillThere, false, userId);
+        } else {
+          setShowPackSelector(true);
+        }
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to list packs');
+    } finally {
+      setRestoringCount(0);
     }
+  };
+
+  const handleConnected = async (status: AuthStatusResponse) => {
+    setAuth(status);
+    await restorePacks(status.user?.id);
   };
 
   const handleLogout = async () => {
@@ -475,8 +476,10 @@ export function App() {
       if (!needsThumbStream) {
         runAnalysis(allIds);
       }
+      return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load packs');
+      return false;
     } finally {
       setLoadingPacks(false);
     }
@@ -2240,7 +2243,12 @@ export function App() {
 
         {/* MAIN CONTENT AREA + INSPECTOR */}
         <div className="flex-1 flex min-h-0 overflow-hidden relative">
-          {packs.length === 0 ? (
+          {packs.length === 0 && restoringCount > 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-xs text-[#9C9E96]">
+              <Loader2 className="w-6 h-6 animate-spin text-[#D7FA79]" />
+              Opening your {restoringCount} saved {restoringCount === 1 ? 'pack' : 'packs'}...
+            </div>
+          ) : packs.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-4 text-center p-8">
               <div className="w-16 h-16 rounded-2xl bg-[#D7FA79]/10 border border-[#D7FA79]/30 flex items-center justify-center">
                 <Layers className="w-7 h-7 text-[#D7FA79]" />
