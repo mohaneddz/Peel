@@ -39,6 +39,11 @@ interface PackActionsModalProps {
   onPackCreated: (pack: LoadedPack) => void;
   onPackDeleted: (shortName: string) => void;
   onRefreshPack: (shortName: string) => Promise<void>;
+  onMetaChange: (
+    shortName: string,
+    optimistic: Partial<Pick<LoadedPack, 'title' | 'icon_url'>>,
+    request: () => Promise<LoadedPack>
+  ) => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -52,6 +57,7 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
   onPackCreated,
   onPackDeleted,
   onRefreshPack,
+  onMetaChange,
   onToast,
 }) => {
   const [tab, setTab] = useState<PackTab>(pack ? initialTab : 'create');
@@ -280,9 +286,9 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
                         disabled={busy || !renameTitle.trim() || renameTitle.trim() === pack.title}
                         onClick={() =>
                           runAction(async () => {
-                            const updated = await api.renamePack(pack.short_name, renameTitle.trim());
-                            onPackUpdated(updated);
-                            onToast(`Renamed to "${updated.title}"`);
+                            const title = renameTitle.trim();
+                            await onMetaChange(pack.short_name, { title }, () => api.renamePack(pack.short_name, title));
+                            onToast(`Renamed to "${title}"`);
                           })
                         }
                         className={`${ROW_BUTTON} bg-[#D7FA79] hover:bg-[#E3FF94] disabled:opacity-40 text-[#141512] font-extrabold`}
@@ -312,8 +318,9 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
                             const f = e.target.files?.[0];
                             if (!f) return;
                             runAction(async () => {
-                              const updated = await api.uploadPackCover(pack.short_name, f);
-                              onPackUpdated(updated);
+                              await onMetaChange(pack.short_name, { icon_url: URL.createObjectURL(f) }, () =>
+                                api.uploadPackCover(pack.short_name, f)
+                              );
                               onToast('Updated pack cover!');
                             });
                           }}
@@ -325,8 +332,10 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
                         disabled={busy}
                         onClick={() =>
                           runAction(async () => {
-                            const updated = await api.resetPackCover(pack.short_name);
-                            onPackUpdated(updated);
+                            const first = pack.stickers[0]?.preview_url;
+                            await onMetaChange(pack.short_name, first ? { icon_url: first } : {}, () =>
+                              api.resetPackCover(pack.short_name)
+                            );
                             onToast('Reset pack cover to default (first sticker)');
                           })
                         }
