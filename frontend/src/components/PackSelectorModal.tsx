@@ -20,7 +20,7 @@ const PackIcon: React.FC<{ pack: PackSummary }> = ({ pack }) => {
   return (
     <div className="w-20 h-20 flex items-center justify-center shrink-0 relative">
       {!loaded && !errored && (
-        <div className="w-18 h-18 rounded-2xl bg-white/[0.05] animate-pulse" />
+        <div className="absolute inset-0 rounded-2xl bg-white/[0.05] animate-pulse" />
       )}
       {!errored && pack.icon_url ? (
         <img

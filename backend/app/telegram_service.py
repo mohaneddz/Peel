@@ -178,6 +178,7 @@ class TelegramManager:
 
     def __init__(self) -> None:
         self.lock = asyncio.Lock()
+        self._icon_slots = asyncio.Semaphore(4)
         self.sid = ""
         self.user_id = ""
         self.last_used = time.monotonic()
@@ -377,6 +378,8 @@ class TelegramManager:
         }
 
     async def restore_from_cookie(self, payload: dict) -> None:
+        if self.client is not None and self.client.is_connected():
+            return
         async with self.lock:
             api_id = int(payload.get("api_id") or 0)
             api_hash = str(payload.get("api_hash") or "").strip()
@@ -1067,7 +1070,8 @@ class TelegramManager:
         if icon_path.is_file():
             return icon_path
 
-        async with self.lock:
+        # Covers are read-only, so they must not queue behind a long pack load holding the lock.
+        async with self._icon_slots:
             if icon_path.is_file():
                 return icon_path
             client = await self._require_client_unlocked()

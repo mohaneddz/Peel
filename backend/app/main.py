@@ -372,7 +372,7 @@ async def get_pack_icon(short_name: str):
     return FileResponse(
         path,
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": "private, max-age=3600"},
     )
 
 
@@ -400,7 +400,7 @@ async def get_media(doc_id: str, pack: str | None = None):
     return FileResponse(
         path,
         media_type=media_type,
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "private, max-age=86400"},
     )
 
 
@@ -416,7 +416,7 @@ async def get_original_media(doc_id: str, download: bool = False):
         ".webm": "video/webm",
         ".tgs": "application/x-tgsticker",
     }.get(ext, "application/octet-stream")
-    headers = {"Cache-Control": "public, max-age=86400"}
+    headers = {"Cache-Control": "private, max-age=86400"}
     if download:
         headers["Content-Disposition"] = f'attachment; filename="sticker_{doc_id}{ext}"'
     return FileResponse(path, media_type=media_type, headers=headers)
