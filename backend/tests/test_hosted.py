@@ -1,0 +1,124 @@
+"""Hosted mode: every user gets a private, persistent Telegram connection and private files."""
+
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+DATA_DIR = tempfile.mkdtemp(prefix="peel_test_")
+os.environ.update(PEEL_HOSTED="1", PEEL_DATA_DIR=DATA_DIR, PEEL_SESSION_SECRET="t" * 40)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from fastapi.testclient import TestClient  # noqa: E402
+from telethon.sessions import StringSession  # noqa: E402
+
+from app import telegram_service  # noqa: E402
+from app.main import app  # noqa: E402
+
+USERS = {"alice": 111, "bob": 222}
+connects: list[str] = []
+
+
+class FakeSession(StringSession):
+    def __init__(self, value: str = "") -> None:
+        super().__init__()
+        self.value = value
+
+    def save(self) -> str:
+        return self.value
+
+
+class FakeClient:
+    def __init__(self, session, *_args, **_kwargs) -> None:
+        self.session = session
+        self.connected = False
+
+    async def connect(self) -> None:
+        connects.append(self.session.value)
+        self.connected = True
+
+    async def disconnect(self) -> None:
+        self.connected = False
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    async def is_user_authorized(self) -> bool:
+        return self.session.value in USERS
+
+    async def get_me(self):
+        name = self.session.value
+        return SimpleNamespace(id=USERS[name], first_name=name, last_name=None, username=name, phone=None)
+
+
+telegram_service.TelegramClient = FakeClient
+telegram_service.StringSession = FakeSession
+
+
+def tearDownModule() -> None:
+    shutil.rmtree(DATA_DIR, ignore_errors=True)
+
+
+class HostedIsolationTest(unittest.TestCase):
+    def setUp(self) -> None:
+        connects.clear()
+        telegram_service._session_pool.clear()
+
+    def browser(self) -> TestClient:
+        return TestClient(app, base_url="https://testserver")
+
+    def sign_in(self, name: str) -> TestClient:
+        client = self.browser()
+        res = client.post("/api/auth/session-string", json={"api_id": 1, "api_hash": "h", "session_string": name})
+        self.assertEqual(res.status_code, 200, res.text)
+        return client
+
+    def test_strangers_are_rejected(self) -> None:
+        anonymous = self.browser()
+        for path in ("/api/packs", "/api/studio/state", "/api/backups", "/api/media/1"):
+            self.assertEqual(anonymous.get(path).status_code, 401, path)
+        self.assertFalse(anonymous.get("/api/auth/status").json()["connected"])
+
+    def test_forged_cookie_is_rejected(self) -> None:
+        anonymous = self.browser()
+        anonymous.cookies.set("peel_session", "not-a-real-token")
+        self.assertEqual(anonymous.get("/api/backups").status_code, 401)
+
+    def test_users_do_not_share_accounts_or_files(self) -> None:
+        alice, bob = self.sign_in("alice"), self.sign_in("bob")
+        self.assertEqual(alice.get("/api/auth/status").json()["user"]["username"], "alice")
+        self.assertEqual(bob.get("/api/auth/status").json()["user"]["username"], "bob")
+        alice.post("/api/studio/favourites/toggle", json={"doc_id": "42"})
+        self.assertEqual(alice.get("/api/studio/state").json()["favourites"], ["42"])
+        self.assertEqual(bob.get("/api/studio/state").json()["favourites"], [])
+
+    def test_connection_is_reused_across_requests(self) -> None:
+        alice = self.sign_in("alice")
+        for _ in range(5):
+            alice.get("/api/auth/status")
+        self.assertEqual(connects, ["alice"])
+
+    def test_cookie_restores_the_session_after_a_restart(self) -> None:
+        alice = self.sign_in("alice")
+        telegram_service._session_pool.clear()
+        self.assertTrue(alice.get("/api/auth/status").json()["connected"])
+
+    def test_cookie_does_not_expose_the_session(self) -> None:
+        alice = self.sign_in("alice")
+        self.assertNotIn("alice", alice.cookies["peel_session"])
+
+    def test_logout_ends_the_session(self) -> None:
+        alice = self.sign_in("alice")
+        alice.post("/api/auth/logout")
+        self.assertEqual(alice.get("/api/backups").status_code, 401)
+
+    def test_local_session_files_are_off_limits(self) -> None:
+        res = self.browser().post("/api/auth/local", json={"api_json_path": "/etc/passwd", "session_path": "x"})
+        self.assertEqual(res.status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

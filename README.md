@@ -91,6 +91,12 @@ Open `http://127.0.0.1:8000`.
 
 Copy `backend/.env.example` to `backend/.env` and set your free-tier `GROQ_API_KEY` (or configure it inside the Auto-Organize workspace). Peel also runs 100% locally without Groq.
 
+## Hosting for several users
+
+The static app can live on Vercel, but the API has to be a single long-running process: Telegram revokes a session that connects from two places at once. With `PEEL_HOSTED=1` every signed-in user gets their own connection and private favourites, presets, backups and Groq key, carried by an encrypted cookie. Server setup is in [`deploy/README.md`](deploy/README.md).
+
+Run the tests from `backend/` with `python -m unittest discover tests`.
+
 ## Notes & API limitations
 
 See [API_LIMITATIONS.md](API_LIMITATIONS.md) for Telegram MTProto constraints (120-sticker cap per pack, immutable short names, read-only unowned packs, and single-IP session requirements).

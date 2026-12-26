@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -11,6 +15,8 @@ from fastapi.staticfiles import StaticFiles
 from .analysis_service import analysis_service
 from .apply_service import apply_service
 from .groq_service import groq_service
+from .maintenance import run_maintenance
+from .tenancy import current_user
 from .models import (
     AnalysisCorrectionRequest,
     AnalyzeRequest,
@@ -57,20 +63,31 @@ from .organize_service import (
 )
 from .studio_state_service import studio_state_service
 from .telegram_service import (
-    IS_VERCEL,
+    IS_HOSTED,
     SESSION_COOKIE_NAME,
+    SESSION_MAX_AGE,
+    disconnect_all_managers,
     encode_session_cookie,
     get_pooled_manager,
+    register_manager,
+    release_manager,
     reset_current_manager,
     set_current_manager,
     telegram_manager,
 )
 
+logger = logging.getLogger("peel")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    janitor = asyncio.create_task(run_maintenance()) if IS_HOSTED else None
     yield
-    await telegram_manager.disconnect()
+    if janitor:
+        janitor.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await janitor
+    await disconnect_all_managers()
 
 
 app = FastAPI(
@@ -79,61 +96,67 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Hosted Peel is served same-origin, so only local development needs cross-origin access.
+if not IS_HOSTED:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+PUBLIC_PATHS = ("/api/health", "/api/auth/")
+MAX_COVER_BYTES = 5 * 1024 * 1024
 
 
 @app.middleware("http")
 async def multi_user_session_middleware(request: Request, call_next):
-    if not IS_VERCEL:
+    path = request.url.path
+    if not IS_HOSTED or not path.startswith("/api/") or path == "/api/health":
         return await call_next(request)
-    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
-    mgr, payload = get_pooled_manager(cookie_token)
-    if payload is not None and not request.url.path.startswith("/api/health"):
+    mgr, payload = get_pooled_manager(request.cookies.get(SESSION_COOKIE_NAME))
+    if payload is not None:
         try:
             await mgr.restore_from_cookie(payload)
         except Exception:
-            pass
-    ctx_token = set_current_manager(mgr)
+            logger.warning("Could not restore a Telegram session", exc_info=True)
+    signed_in = bool(mgr.client and mgr.user_id)
+    if not signed_in and not path.startswith(PUBLIC_PATHS):
+        return JSONResponse(status_code=401, content={"detail": "Not connected to Telegram. Please sign in first."})
+    manager_token = set_current_manager(mgr)
+    user_token = current_user.set(mgr.user_id)
     try:
         return await call_next(request)
     finally:
-        # Disconnect Telethon cleanly at the end of every serverless request so
-        # two Vercel Lambda instances (different AWS IPs) NEVER hold simultaneous
-        # connections for the same StringSession (prevents AuthKeyDuplicatedError!).
-        if not request.url.path.startswith("/api/health"):
-            try:
-                await mgr.disconnect()
-            except Exception:
-                pass
-        reset_current_manager(ctx_token)
+        current_user.reset(user_token)
+        reset_current_manager(manager_token)
+        # A visitor who never signed in must not leave a Telegram connection behind.
+        if not mgr.sid:
+            await mgr.disconnect()
 
 
-def _attach_session_cookie(response: Response) -> None:
-    if not IS_VERCEL:
+async def _attach_session_cookie(response: Response) -> None:
+    if not IS_HOSTED:
         return
     payload = telegram_manager.export_cookie_payload()
-    if payload:
-        token = encode_session_cookie(payload)
-        response.set_cookie(
-            key=SESSION_COOKIE_NAME,
-            value=token,
-            httponly=True,
-            secure=True,
-            samesite="lax",
-            max_age=60 * 60 * 24 * 30,
-            path="/",
-        )
+    if not payload:
+        return
+    await register_manager(telegram_manager.current())
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=encode_session_cookie(payload),
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        max_age=SESSION_MAX_AGE,
+        path="/",
+    )
 
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "hosted": IS_VERCEL}
+    return {"ok": True, "hosted": IS_HOSTED}
 
 
 # --- Auth Endpoints ---
@@ -145,7 +168,7 @@ async def auth_status():
 
 @app.post("/api/auth/local", response_model=AuthStatusResponse)
 async def auth_local(req: LocalAuthRequest):
-    if IS_VERCEL:
+    if IS_HOSTED:
         raise HTTPException(
             status_code=400,
             detail="Local session files are only available when running Peel locally. Use Telegram Login or Session String.",
@@ -160,7 +183,7 @@ async def auth_local(req: LocalAuthRequest):
 async def auth_credentials(req: CredentialsStartRequest, response: Response):
     try:
         res = await telegram_manager.start_browser_login(req.api_id, req.api_hash, req.phone)
-        _attach_session_cookie(response)
+        await _attach_session_cookie(response)
         return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -170,7 +193,7 @@ async def auth_credentials(req: CredentialsStartRequest, response: Response):
 async def auth_verify(req: CredentialsVerifyRequest, response: Response):
     try:
         res = await telegram_manager.verify_browser_login(req.code, req.password)
-        _attach_session_cookie(response)
+        await _attach_session_cookie(response)
         return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -180,7 +203,7 @@ async def auth_verify(req: CredentialsVerifyRequest, response: Response):
 async def auth_session_string(req: SessionStringAuthRequest, response: Response):
     try:
         res = await telegram_manager.connect_session_string(req.api_id, req.api_hash, req.session_string)
-        _attach_session_cookie(response)
+        await _attach_session_cookie(response)
         return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -188,8 +211,8 @@ async def auth_session_string(req: SessionStringAuthRequest, response: Response)
 
 @app.post("/api/auth/logout")
 async def auth_logout(response: Response):
-    await telegram_manager.disconnect()
-    if IS_VERCEL:
+    await release_manager(telegram_manager.current())
+    if IS_HOSTED:
         response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return {"ok": True}
 
@@ -302,7 +325,9 @@ async def split_pack(short_name: str, req: SplitPackRequest):
 @app.post("/api/packs/{short_name}/cover/upload", response_model=LoadedPack)
 async def upload_pack_cover(short_name: str, file: UploadFile = File(...)):
     try:
-        data = await file.read()
+        data = await file.read(MAX_COVER_BYTES + 1)
+        if len(data) > MAX_COVER_BYTES:
+            raise ValueError("Cover image is larger than 5 MB.")
         if not data:
             raise ValueError("Uploaded image file is empty.")
         return await telegram_manager.set_pack_cover_from_image(short_name, data)
@@ -523,7 +548,7 @@ async def delete_organize_preset(preset_id: str):
 @app.post("/api/analyze", response_model=dict[str, StickerAnalysis])
 async def analyze_stickers(req: AnalyzeRequest):
     try:
-        return analysis_service.analyze_batch(req.doc_ids, run_ocr=req.run_ocr)
+        return await run_in_threadpool(analysis_service.analyze_batch, req.doc_ids, run_ocr=req.run_ocr)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -531,7 +556,8 @@ async def analyze_stickers(req: AnalyzeRequest):
 @app.post("/api/analyze/duplicates", response_model=list[DuplicateGroup])
 async def find_duplicates(req: DuplicatesRequest):
     try:
-        return analysis_service.find_duplicates(
+        return await run_in_threadpool(
+            analysis_service.find_duplicates,
             req.doc_ids,
             threshold=req.threshold,
             include_meme_variations=req.include_meme_variations,
@@ -543,7 +569,7 @@ async def find_duplicates(req: DuplicatesRequest):
 @app.post("/api/analyze/similar", response_model=list[DuplicateMatch])
 async def find_similar(req: SimilarRequest):
     try:
-        return analysis_service.find_similar(req.target_doc_id, req.candidate_doc_ids, top_k=req.top_k)
+        return await run_in_threadpool(analysis_service.find_similar, req.target_doc_id, req.candidate_doc_ids, top_k=req.top_k)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -551,7 +577,8 @@ async def find_similar(req: SimilarRequest):
 @app.post("/api/analyze/suggest-replacements", response_model=list[ReplacementSuggestion])
 async def suggest_replacements(req: SuggestReplacementsRequest):
     try:
-        return analysis_service.suggest_replacements(
+        return await run_in_threadpool(
+            analysis_service.suggest_replacements,
             req.anchor_doc_id,
             req.incoming_doc_id,
             req.target_pack_doc_ids,
@@ -565,7 +592,7 @@ async def suggest_replacements(req: SuggestReplacementsRequest):
 @app.post("/api/analyze/autosort", response_model=AutoSortResponse)
 async def auto_sort(req: AutoSortRequest):
     try:
-        return analysis_service.auto_sort(req)
+        return await run_in_threadpool(analysis_service.auto_sort, req)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

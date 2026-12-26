@@ -5,9 +5,8 @@ import uuid
 from pathlib import Path
 
 from .models import StudioStateResponse, VirtualCollection
-from .telegram_service import CACHE_DIR
-
-STUDIO_STATE_FILE = CACHE_DIR / "studio_state.json"
+from .tenancy import PerUser
+from .telegram_service import cache_dir
 
 
 class StudioStateService:
@@ -16,20 +15,21 @@ class StudioStateService:
     def __init__(self) -> None:
         self._state = StudioStateResponse()
         self._loaded = False
+        self._file = cache_dir() / "studio_state.json"
 
     def _ensure_loaded(self) -> None:
         if self._loaded:
             return
         self._loaded = True
-        if STUDIO_STATE_FILE.is_file():
+        if self._file.is_file():
             try:
-                raw = json.loads(STUDIO_STATE_FILE.read_text(encoding="utf-8"))
+                raw = json.loads(self._file.read_text(encoding="utf-8"))
                 self._state = StudioStateResponse(**raw)
             except Exception:
                 self._state = StudioStateResponse()
 
     def _save(self) -> None:
-        STUDIO_STATE_FILE.write_text(
+        self._file.write_text(
             json.dumps(self._state.model_dump(), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
@@ -125,4 +125,4 @@ class StudioStateService:
         return self._state.analysis_overrides.get(doc_id)
 
 
-studio_state_service = StudioStateService()
+studio_state_service: StudioStateService = PerUser(StudioStateService)  # type: ignore[assignment]

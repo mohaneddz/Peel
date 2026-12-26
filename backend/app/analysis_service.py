@@ -60,7 +60,8 @@ from .models import (
     StickerAnalysis,
 )
 from .studio_state_service import studio_state_service
-from .telegram_service import CACHE_DIR, telegram_manager
+from .tenancy import PerUser
+from .telegram_service import cache_dir, telegram_manager
 
 
 def _normalize_text_tokens(text: str) -> set[str]:
@@ -100,8 +101,6 @@ def _emotion_rank(emojis: list[str]) -> int:
             return idx
     return len(EMOTION_BUCKETS)
 
-ANALYSIS_CACHE_FILE = CACHE_DIR / "analysis_cache.json"
-EMBEDDINGS_CACHE_FILE = CACHE_DIR / "embeddings_cache.npz"
 ANALYSIS_VERSION = "2.0.0"
 EMBEDDING_VERSION = "vis-v2"
 
@@ -480,31 +479,33 @@ class AnalysisService:
         self._meta_cache: dict[str, dict[str, Any]] = {}
         self._embeddings: dict[str, np.ndarray] = {}
         self._loaded = False
+        self._meta_file = cache_dir() / "analysis_cache.json"
+        self._embeddings_file = cache_dir() / "embeddings_cache.npz"
 
     def _ensure_loaded(self) -> None:
         if self._loaded:
             return
         self._loaded = True
-        if ANALYSIS_CACHE_FILE.is_file():
+        if self._meta_file.is_file():
             try:
-                self._meta_cache = json.loads(ANALYSIS_CACHE_FILE.read_text(encoding="utf-8"))
+                self._meta_cache = json.loads(self._meta_file.read_text(encoding="utf-8"))
             except Exception:
                 self._meta_cache = {}
-        if EMBEDDINGS_CACHE_FILE.is_file():
+        if self._embeddings_file.is_file():
             try:
-                data = np.load(EMBEDDINGS_CACHE_FILE)
+                data = np.load(self._embeddings_file)
                 self._embeddings = {k: data[k] for k in data.files}
             except Exception:
                 self._embeddings = {}
 
     def _save_cache(self) -> None:
         try:
-            ANALYSIS_CACHE_FILE.write_text(
+            self._meta_file.write_text(
                 json.dumps(self._meta_cache, ensure_ascii=False),
                 encoding="utf-8",
             )
             if self._embeddings:
-                np.savez_compressed(EMBEDDINGS_CACHE_FILE, **self._embeddings)
+                np.savez_compressed(self._embeddings_file, **self._embeddings)
         except Exception:
             pass
 
@@ -1158,4 +1159,4 @@ class AnalysisService:
         )
 
 
-analysis_service = AnalysisService()
+analysis_service: AnalysisService = PerUser(AnalysisService)  # type: ignore[assignment]

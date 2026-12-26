@@ -1,0 +1,8 @@
+[Unit]
+Description=Deploy the latest Peel API from GitHub
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /opt/peel/deploy/update.sh

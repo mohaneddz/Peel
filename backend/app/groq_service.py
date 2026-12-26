@@ -12,13 +12,12 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
-from .telegram_service import BACKEND_DIR, CACHE_DIR, RUNTIME_SESSIONS_DIR, telegram_manager
+from .tenancy import PerUser
+from .telegram_service import BACKEND_DIR, cache_dir, runtime_dir, telegram_manager
 
 load_dotenv(BACKEND_DIR / ".env")
 
 GROQ_API_BASE = "https://api.groq.com/openai/v1"
-GROQ_CONFIG_FILE = RUNTIME_SESSIONS_DIR / "groq_config.json"
-GROQ_CACHE_FILE = CACHE_DIR / "groq_cache.json"
 
 
 class GroqRateLimitError(RuntimeError):
@@ -39,6 +38,8 @@ class GroqService:
         self._cache: dict[str, Any] = {}
         self._models_cache: list[dict[str, Any]] = []
         self._loaded = False
+        self._config_file = runtime_dir() / "groq_config.json"
+        self._cache_file = cache_dir() / "groq_cache.json"
 
         # Live usage & quota tracking
         self.requests_used: int = 0
@@ -53,9 +54,9 @@ class GroqService:
         if self._loaded:
             return
         self._loaded = True
-        if GROQ_CONFIG_FILE.is_file():
+        if self._config_file.is_file():
             try:
-                cfg = json.loads(GROQ_CONFIG_FILE.read_text(encoding="utf-8"))
+                cfg = json.loads(self._config_file.read_text(encoding="utf-8"))
                 self._api_key = cfg.get("api_key") or None
                 self._selected_model = cfg.get("selected_model", "")
                 self._selected_vision_model = cfg.get("selected_vision_model", "")
@@ -64,16 +65,16 @@ class GroqService:
                 pass
         if not self._api_key and os.environ.get("GROQ_API_KEY"):
             self._api_key = os.environ["GROQ_API_KEY"].strip()
-        elif os.environ.get("GROQ_API_KEY") and not GROQ_CONFIG_FILE.is_file():
+        elif os.environ.get("GROQ_API_KEY") and not self._config_file.is_file():
             self._api_key = os.environ["GROQ_API_KEY"].strip()
-        if GROQ_CACHE_FILE.is_file():
+        if self._cache_file.is_file():
             try:
-                self._cache = json.loads(GROQ_CACHE_FILE.read_text(encoding="utf-8"))
+                self._cache = json.loads(self._cache_file.read_text(encoding="utf-8"))
             except Exception:
                 self._cache = {}
 
     def _save_config(self) -> None:
-        GROQ_CONFIG_FILE.write_text(
+        self._config_file.write_text(
             json.dumps(
                 {
                     "api_key": self._api_key or "",
@@ -88,7 +89,7 @@ class GroqService:
 
     def _save_cache(self) -> None:
         try:
-            GROQ_CACHE_FILE.write_text(json.dumps(self._cache, ensure_ascii=False), encoding="utf-8")
+            self._cache_file.write_text(json.dumps(self._cache, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
 
@@ -421,4 +422,4 @@ class GroqService:
         return result
 
 
-groq_service = GroqService()
+groq_service: GroqService = PerUser(GroqService)  # type: ignore[assignment]
