@@ -1,0 +1,7 @@
+**/__pycache__
+.venv
+.cache
+.backups
+.runtime_sessions
+.env
+tests
