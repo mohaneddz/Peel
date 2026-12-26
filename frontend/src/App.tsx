@@ -273,9 +273,13 @@ export function App() {
     );
   };
 
-  // Initial auth & studio state check
+  // Studio state belongs to the signed-in account, so it loads once there is one
   useEffect(() => {
-    api.getStudioState().then(setStudioState).catch(() => {});
+    if (auth?.connected) api.getStudioState().then(setStudioState).catch(() => {});
+  }, [auth?.connected, auth?.user?.id]);
+
+  // Initial auth check
+  useEffect(() => {
     api
       .authStatus()
       .then((res) => {
