@@ -115,6 +115,41 @@ class HostedIsolationTest(unittest.TestCase):
         finally:
             manager.lock.release()
 
+    def test_packs_open_without_downloading_and_fetch_originals_on_demand(self) -> None:
+        self.sign_in("alice")
+        manager = next(iter(telegram_service._session_pool.values()))
+        downloads: list[str] = []
+
+        async def download_media(doc, **_kwargs) -> bytes:
+            downloads.append(str(doc.id))
+            return b"sticker"
+
+        doc = SimpleNamespace(id=900001, mime_type="image/webp", size=7)
+        live = SimpleNamespace(
+            set=SimpleNamespace(short_name="cats", title="Cats", hash=1, thumbs=None, thumb_version=None, creator=True),
+            documents=[doc],
+            packs=[],
+            keywords=[],
+        )
+
+        class PackClient:
+            download = staticmethod(download_media)
+
+            async def __call__(self, _request):
+                return live
+
+        loaded = asyncio.run(manager._load_single_pack_unlocked(PackClient(), "cats"))
+        self.assertEqual(loaded.stickers[0].preview_url, "")
+        self.assertEqual(downloads, [])
+
+        manager.client.download_media = download_media
+        manager.client.is_connected = lambda: True
+        cached = telegram_service.MEDIA_CACHE_DIR / "900001.webp"
+        cached.unlink(missing_ok=True)
+        asyncio.run(manager.ensure_originals(["900001", "../escape"]))
+        self.assertEqual(downloads, ["900001"])
+        self.assertEqual(cached.read_bytes(), b"sticker")
+
     def test_cookie_restores_the_session_after_a_restart(self) -> None:
         alice = self.sign_in("alice")
         telegram_service._session_pool.clear()

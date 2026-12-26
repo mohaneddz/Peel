@@ -405,7 +405,8 @@ async def get_media(doc_id: str, pack: str | None = None):
 
 
 @app.get("/api/media/{doc_id}/original")
-async def get_original_media(doc_id: str, download: bool = False):
+async def get_original_media(doc_id: str, download: bool = False, pack: str | None = None):
+    await telegram_manager.ensure_originals([doc_id], pack)
     path = telegram_manager.get_original_media_path(doc_id)
     if path is None:
         raise HTTPException(status_code=404, detail="Original sticker file not cached")
@@ -424,6 +425,7 @@ async def get_original_media(doc_id: str, download: bool = False):
 
 @app.get("/api/media/{doc_id}/lottie")
 async def get_lottie_json(doc_id: str):
+    await telegram_manager.ensure_originals([doc_id])
     data = telegram_manager.get_lottie_json(doc_id)
     if data is None:
         raise HTTPException(status_code=404, detail="Animated .tgs sticker not found")
@@ -548,6 +550,7 @@ async def delete_organize_preset(preset_id: str):
 @app.post("/api/analyze", response_model=dict[str, StickerAnalysis])
 async def analyze_stickers(req: AnalyzeRequest):
     try:
+        await telegram_manager.ensure_originals(req.doc_ids)
         return await run_in_threadpool(analysis_service.analyze_batch, req.doc_ids, run_ocr=req.run_ocr)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
