@@ -12,9 +12,8 @@ from pydantic import BaseModel, Field
 from .analysis_service import analysis_service, cosine_cluster
 from .groq_service import GroqRateLimitError, groq_service
 from .models import StickerAnalysis
-from .telegram_service import CACHE_DIR
-
-PRESETS_FILE = CACHE_DIR / "organize_presets.json"
+from .tenancy import PerUser
+from .telegram_service import cache_dir
 
 
 # --- Organize Request / Response Schemas ---
@@ -400,17 +399,20 @@ def _pick_centroid_cover(doc_ids: list[str]) -> str | None:
 
 
 class OrganizeService:
+    def __init__(self) -> None:
+        self._presets_file = cache_dir() / "organize_presets.json"
+
     def _load_presets(self) -> list[OrganizePreset]:
-        if not PRESETS_FILE.is_file():
+        if not self._presets_file.is_file():
             return []
         try:
-            raw = json.loads(PRESETS_FILE.read_text(encoding="utf-8"))
+            raw = json.loads(self._presets_file.read_text(encoding="utf-8"))
             return [OrganizePreset(**item) for item in raw]
         except Exception:
             return []
 
     def _save_presets(self, presets: list[OrganizePreset]) -> None:
-        PRESETS_FILE.write_text(
+        self._presets_file.write_text(
             json.dumps([p.model_dump() for p in presets], ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
@@ -753,4 +755,4 @@ class OrganizeService:
         )
 
 
-organize_service = OrganizeService()
+organize_service: OrganizeService = PerUser(OrganizeService)  # type: ignore[assignment]

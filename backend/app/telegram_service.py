@@ -6,16 +6,18 @@ from collections import OrderedDict
 from contextvars import ContextVar
 import gzip
 import hashlib
-import hmac
 import io
 import json
 import os
 import re
+import secrets
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from cryptography.fernet import Fernet, InvalidToken
 from PIL import Image
 from telethon import TelegramClient, errors, functions, types, utils
 from telethon.sessions import StringSession
@@ -27,10 +29,11 @@ from .models import (
     PackSummary,
     StickerItem,
 )
+from .tenancy import user_path
 
-IS_VERCEL = bool(os.environ.get("VERCEL"))
+IS_HOSTED = os.environ.get("PEEL_HOSTED") == "1"
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-DATA_ROOT = Path("/tmp/peel_data") if IS_VERCEL else BACKEND_DIR
+DATA_ROOT = Path(os.environ.get("PEEL_DATA_DIR") or BACKEND_DIR)
 CACHE_DIR = DATA_ROOT / ".cache"
 MEDIA_CACHE_DIR = CACHE_DIR / "media"
 THUMB_CACHE_DIR = CACHE_DIR / "thumbs"
@@ -39,32 +42,55 @@ RUNTIME_SESSIONS_DIR = DATA_ROOT / ".runtime_sessions"
 BACKUPS_DIR = DATA_ROOT / ".backups"
 
 SESSION_COOKIE_NAME = "peel_session"
-_SESSION_SECRET = os.environ.get("PEEL_SESSION_SECRET", "peel-stateless-session-v1-key").encode("utf-8")
+SESSION_MAX_AGE = 60 * 60 * 24 * 30
+IDLE_DISCONNECT_SECONDS = 60 * 60
+_MAX_POOLED_MANAGERS = 100
+
+
+def _cookie_cipher() -> Fernet:
+    """The cookie carries the user's Telegram session, so it is encrypted and needs a private key."""
+    secret = os.environ.get("PEEL_SESSION_SECRET", "")
+    if len(secret) < 32:
+        raise RuntimeError("PEEL_SESSION_SECRET must be set to at least 32 characters when PEEL_HOSTED=1.")
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode("utf-8")).digest()))
+
+
+_COOKIE_CIPHER = _cookie_cipher() if IS_HOSTED else None
 
 
 def encode_session_cookie(payload: dict) -> str:
-    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    b64 = base64.urlsafe_b64encode(raw).decode("ascii")
-    sig = hmac.new(_SESSION_SECRET, b64.encode("ascii"), hashlib.sha256).hexdigest()[:32]
-    return f"{b64}.{sig}"
+    return _COOKIE_CIPHER.encrypt(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode("ascii")
 
 
 def decode_session_cookie(token: str | None) -> dict | None:
-    if not token or "." not in token:
+    if not token or _COOKIE_CIPHER is None:
         return None
     try:
-        b64, sig = token.rsplit(".", 1)
-        expected = hmac.new(_SESSION_SECRET, b64.encode("ascii"), hashlib.sha256).hexdigest()[:32]
-        if not hmac.compare_digest(sig, expected):
-            return None
-        raw = base64.urlsafe_b64decode(b64.encode("ascii"))
-        data = json.loads(raw.decode("utf-8"))
-        return data if isinstance(data, dict) else None
-    except Exception:
+        data = json.loads(_COOKIE_CIPHER.decrypt(token.encode("ascii"), ttl=SESSION_MAX_AGE))
+    except (InvalidToken, ValueError):
         return None
+    return data if isinstance(data, dict) and data.get("sid") else None
+
 
 for _d in (CACHE_DIR, MEDIA_CACHE_DIR, THUMB_CACHE_DIR, PACK_ICON_CACHE_DIR, RUNTIME_SESSIONS_DIR, BACKUPS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
+
+
+def cache_dir() -> Path:
+    return user_path(DATA_ROOT, CACHE_DIR, "cache")
+
+
+def runtime_dir() -> Path:
+    return user_path(DATA_ROOT, RUNTIME_SESSIONS_DIR, "runtime")
+
+
+def backups_dir() -> Path:
+    return user_path(DATA_ROOT, BACKUPS_DIR, "backups")
+
+
+def _is_doc_id(value: str) -> bool:
+    """Sticker ids end up in cache file names, so anything but digits is rejected."""
+    return value.isascii() and value.lstrip("-").isdigit()
 
 
 def _mask_phone(phone: str | None) -> str | None:
@@ -152,6 +178,9 @@ class TelegramManager:
 
     def __init__(self) -> None:
         self.lock = asyncio.Lock()
+        self.sid = ""
+        self.user_id = ""
+        self.last_used = time.monotonic()
         self.client: TelegramClient | None = None
         self.mode: Literal["none", "local", "browser", "session_string"] = "none"
         self._api_id: int | None = None
@@ -176,6 +205,7 @@ class TelegramManager:
                 pass
         self.client = None
         self.mode = "none"
+        self.user_id = ""
         self._api_id = None
         self._api_hash = None
         self.pending_phone = None
@@ -194,6 +224,7 @@ class TelegramManager:
         me = await self.client.get_me()
         if me is None:
             return None
+        self.user_id = str(me.id)
         return AuthUserInfo(
             id=me.id,
             first_name=me.first_name or "",
@@ -332,7 +363,10 @@ class TelegramManager:
         session_str = self.client.session.save()
         if not session_str:
             return None
+        self.sid = self.sid or secrets.token_urlsafe(24)
         return {
+            "sid": self.sid,
+            "user_id": self.user_id,
             "api_id": self._api_id,
             "api_hash": self._api_hash,
             "session_string": session_str,
@@ -365,6 +399,7 @@ class TelegramManager:
             )
             await client.connect()
             self.client = client
+            self.user_id = str(payload.get("user_id") or "")
             self._api_id = api_id
             self._api_hash = api_hash
             self.mode = payload.get("mode") or "browser"
@@ -502,13 +537,7 @@ class TelegramManager:
                 except Exception:
                     return False, is_animated, is_video
 
-        if IS_VERCEL:
-            cache_results = [
-                (True, _doc_ext(d.mime_type or "image/webp") == "tgs", _doc_ext(d.mime_type or "image/webp") == "webm")
-                for d in docs
-            ]
-        else:
-            cache_results = await asyncio.gather(*(ensure_cached(d) for d in docs))
+        cache_results = await asyncio.gather(*(ensure_cached(d) for d in docs))
 
         emoji_map: dict[int, list[str]] = {d.id: [] for d in docs}
         for pack_entry in ss.packs:
@@ -535,7 +564,7 @@ class TelegramManager:
                     is_animated=is_anim,
                     is_video=is_vid,
                     has_preview=has_prev,
-                    preview_url="" if IS_VERCEL else f"/api/media/{doc_id}?pack={slug}",
+                    preview_url=f"/api/media/{doc_id}?pack={slug}",
                     original_url=f"/api/media/{doc_id}/original?pack={slug}",
                     file_size=int(getattr(doc, "size", 0) or 0),
                 )
@@ -639,7 +668,7 @@ class TelegramManager:
             # Auto-backup before irreversible deletion
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             backup_id = f"delete_{short_name}_{ts}"
-            backup_file = BACKUPS_DIR / f"backup_{backup_id}.json"
+            backup_file = backups_dir() / f"backup_{backup_id}.json"
             payload = {
                 "backup_id": backup_id,
                 "timestamp": ts,
@@ -923,6 +952,7 @@ class TelegramManager:
 
     async def fetch_thumbs_batch(self, short_name: str, doc_ids: list[str]) -> dict[str, str]:
         """Download tiny Telegram thumbnails concurrently and return inline base64 data URLs."""
+        doc_ids = [d for d in doc_ids if _is_doc_id(d)]
         if not doc_ids:
             return {}
         async with self.lock:
@@ -1002,6 +1032,8 @@ class TelegramManager:
         return self.get_cached_thumb_path(doc_id)
 
     def get_cached_thumb_path(self, doc_id: str) -> Path | None:
+        if not _is_doc_id(doc_id):
+            return None
         for ext in ("webp", "png", "jpg"):
             p = THUMB_CACHE_DIR / f"{doc_id}.{ext}"
             if p.is_file():
@@ -1013,6 +1045,8 @@ class TelegramManager:
         return None
 
     def get_original_media_path(self, doc_id: str) -> Path | None:
+        if not _is_doc_id(doc_id):
+            return None
         for ext in ("webp", "png", "webm", "tgs", "bin"):
             raw = MEDIA_CACHE_DIR / f"{doc_id}.{ext}"
             if raw.is_file():
@@ -1020,6 +1054,8 @@ class TelegramManager:
         return None
 
     def get_lottie_json(self, doc_id: str) -> dict | None:
+        if not _is_doc_id(doc_id):
+            return None
         tgs_path = MEDIA_CACHE_DIR / f"{doc_id}.tgs"
         if not tgs_path.is_file():
             return None
@@ -1097,25 +1133,48 @@ class TelegramManager:
 _default_manager = TelegramManager()
 _current_manager: ContextVar[TelegramManager] = ContextVar("peel_current_manager", default=_default_manager)
 _session_pool: OrderedDict[str, TelegramManager] = OrderedDict()
-_MAX_POOLED_MANAGERS = 24
 
 
 def get_pooled_manager(cookie_token: str | None) -> tuple[TelegramManager, dict | None]:
+    """One live Telethon connection per signed-in browser, reused across requests."""
     payload = decode_session_cookie(cookie_token)
     if not payload:
         return TelegramManager(), None
-    key = hashlib.sha256(
-        f"{payload.get('api_id')}:{payload.get('session_string', '')[:48]}".encode("utf-8")
-    ).hexdigest()[:24]
-    mgr = _session_pool.get(key)
+    mgr = _session_pool.get(payload["sid"])
     if mgr is None:
         mgr = TelegramManager()
-        _session_pool[key] = mgr
-        while len(_session_pool) > _MAX_POOLED_MANAGERS:
-            _session_pool.popitem(last=False)
-    else:
-        _session_pool.move_to_end(key)
+        mgr.sid = payload["sid"]
+        _session_pool[mgr.sid] = mgr
+    _session_pool.move_to_end(mgr.sid)
+    mgr.last_used = time.monotonic()
     return mgr, payload
+
+
+async def register_manager(mgr: TelegramManager) -> None:
+    _session_pool[mgr.sid] = mgr
+    _session_pool.move_to_end(mgr.sid)
+    mgr.last_used = time.monotonic()
+    while len(_session_pool) > _MAX_POOLED_MANAGERS:
+        _, oldest = _session_pool.popitem(last=False)
+        await oldest.disconnect()
+
+
+async def release_manager(mgr: TelegramManager) -> None:
+    _session_pool.pop(mgr.sid, None)
+    await mgr.disconnect()
+
+
+async def disconnect_idle_managers(max_idle: float = IDLE_DISCONNECT_SECONDS) -> None:
+    cutoff = time.monotonic() - max_idle
+    for mgr in list(_session_pool.values()):
+        if mgr.last_used < cutoff and not mgr.lock.locked():
+            await release_manager(mgr)
+
+
+async def disconnect_all_managers() -> None:
+    for mgr in [*_session_pool.values(), _default_manager]:
+        await mgr.disconnect()
+    _session_pool.clear()
 
 
 def set_current_manager(mgr: TelegramManager):
@@ -1127,6 +1186,9 @@ def reset_current_manager(token) -> None:
 
 
 class _TelegramManagerProxy:
+    def current(self) -> TelegramManager:
+        return _current_manager.get()
+
     def __getattr__(self, name: str):
         return getattr(_current_manager.get(), name)
 

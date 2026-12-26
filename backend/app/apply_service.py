@@ -20,7 +20,8 @@ from .models import (
     PlannedPackReorder,
     PlannedTransfer,
 )
-from .telegram_service import BACKUPS_DIR, compute_live_hash, telegram_manager
+from .tenancy import PerUser
+from .telegram_service import backups_dir, compute_live_hash, telegram_manager
 
 
 def compute_lis_moves(current: list[str], desired: list[str]) -> list[tuple[str, int, list[str]]]:
@@ -389,7 +390,7 @@ class ApplyService:
 
                 ts = datetime.now().strftime("%Y%m%d_%H%M%S")
                 backup_id = f"{ts}_{job_id}"
-                backup_file = BACKUPS_DIR / f"backup_{backup_id}.json"
+                backup_file = backups_dir() / f"backup_{backup_id}.json"
                 backup_payload = {
                     "backup_id": backup_id,
                     "timestamp": ts,
@@ -651,7 +652,7 @@ class ApplyService:
 
     def list_backups(self) -> list[BackupSummary]:
         items: list[BackupSummary] = []
-        for path in sorted(BACKUPS_DIR.glob("backup_*.json"), reverse=True)[:30]:
+        for path in sorted(backups_dir().glob("backup_*.json"), reverse=True)[:30]:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 packs_obj = data.get("packs", {})
@@ -676,7 +677,7 @@ class ApplyService:
         return items
 
     async def restore_backup(self, backup_id: str) -> dict[str, Any]:
-        target_file = BACKUPS_DIR / f"backup_{backup_id}.json"
+        target_file = backups_dir() / f"backup_{backup_id}.json"
         if not target_file.is_file():
             raise ValueError(f"Backup '{backup_id}' not found.")
         data = json.loads(target_file.read_text(encoding="utf-8"))
@@ -747,4 +748,4 @@ class ApplyService:
         return {"restored_packs": restored_packs, "notes": notes}
 
 
-apply_service = ApplyService()
+apply_service: ApplyService = PerUser(ApplyService)  # type: ignore[assignment]
