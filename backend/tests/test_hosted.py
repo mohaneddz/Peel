@@ -1,5 +1,6 @@
 """Hosted mode: every user gets a private, persistent Telegram connection and private files."""
 
+import asyncio
 import os
 import shutil
 import sys
@@ -100,6 +101,19 @@ class HostedIsolationTest(unittest.TestCase):
         for _ in range(5):
             alice.get("/api/auth/status")
         self.assertEqual(connects, ["alice"])
+
+    def test_covers_and_reconnects_do_not_wait_for_a_long_load(self) -> None:
+        alice = self.sign_in("alice")
+        manager = next(iter(telegram_service._session_pool.values()))
+        asyncio.run(manager.lock.acquire())
+        try:
+            payload = telegram_service.decode_session_cookie(alice.cookies["peel_session"])
+            asyncio.run(asyncio.wait_for(manager.restore_from_cookie(payload), 1))
+            (telegram_service.PACK_ICON_CACHE_DIR / "cats.png").unlink(missing_ok=True)
+            found = asyncio.run(asyncio.wait_for(manager.get_pack_icon_path("cats"), 1))
+            self.assertIsNone(found)
+        finally:
+            manager.lock.release()
 
     def test_cookie_restores_the_session_after_a_restart(self) -> None:
         alice = self.sign_in("alice")
