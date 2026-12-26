@@ -3,6 +3,9 @@ from __future__ import annotations
 import colorsys
 import json
 import math
+import os
+import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -474,6 +477,16 @@ def _detect_text(rgb: np.ndarray, alpha: np.ndarray, run_ocr: bool) -> tuple[boo
     return density > 0.14, round(min(density * 4.0, 1.0), 3), ""
 
 
+# Image analysis is CPU bound, so one batch runs at a time and it yields to requests being served.
+_ANALYSIS_TURN = threading.Lock()
+_ANALYSIS_WORKERS = min(4, os.cpu_count() or 1)
+
+
+def _lower_priority() -> None:
+    if sys.platform == "linux":  # niceness is per thread on Linux, per process elsewhere
+        os.nice(10)
+
+
 class AnalysisService:
     def __init__(self) -> None:
         self._meta_cache: dict[str, dict[str, Any]] = {}
@@ -598,23 +611,24 @@ class AnalysisService:
 
     def analyze_batch(self, doc_ids: list[str], run_ocr: bool = True) -> dict[str, StickerAnalysis]:
         self._ensure_loaded()
-        missing = [
-            did for did in doc_ids
-            if did not in self._meta_cache
-            or did not in self._embeddings
-            or self._meta_cache.get(did, {}).get("analysis_version") != ANALYSIS_VERSION
-        ]
+        with _ANALYSIS_TURN:
+            missing = [
+                did for did in doc_ids
+                if did not in self._meta_cache
+                or did not in self._embeddings
+                or self._meta_cache.get(did, {}).get("analysis_version") != ANALYSIS_VERSION
+            ]
 
-        if missing:
-            if run_ocr:
-                _get_ocr()
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                results = list(pool.map(lambda d: self._analyze_one(d, run_ocr), missing))
-            for did, (analysis, emb) in zip(missing, results):
-                self._meta_cache[did] = analysis.model_dump()
-                if emb is not None:
-                    self._embeddings[did] = emb
-            self._save_cache()
+            if missing:
+                if run_ocr:
+                    _get_ocr()
+                with ThreadPoolExecutor(max_workers=_ANALYSIS_WORKERS, initializer=_lower_priority) as pool:
+                    results = list(pool.map(lambda d: self._analyze_one(d, run_ocr), missing))
+                for did, (analysis, emb) in zip(missing, results):
+                    self._meta_cache[did] = analysis.model_dump()
+                    if emb is not None:
+                        self._embeddings[did] = emb
+                self._save_cache()
 
         out: dict[str, StickerAnalysis] = {}
         for did in doc_ids:
@@ -778,8 +792,8 @@ class AnalysisService:
         return groups
 
     def find_similar(self, target_doc_id: str, candidate_doc_ids: list[str], top_k: int = 12) -> list[DuplicateMatch]:
-        all_ids = list(dict.fromkeys([target_doc_id, *candidate_doc_ids]))
-        self.analyze_batch(all_ids, run_ocr=False)
+        self.analyze_batch([target_doc_id], run_ocr=False)
+        candidate_doc_ids = [c for c in candidate_doc_ids if c in self._embeddings]
         scored: list[DuplicateMatch] = []
         for cid in candidate_doc_ids:
             if cid == target_doc_id:
@@ -798,8 +812,8 @@ class AnalysisService:
         top_k: int = 4,
     ) -> list[ReplacementSuggestion]:
         """Find stickers in target_pack that are independent (loners) there AND fit well in source_pack."""
-        all_ids = list(dict.fromkeys([anchor_doc_id, incoming_doc_id, *target_pack_doc_ids, *source_pack_doc_ids]))
-        self.analyze_batch(all_ids, run_ocr=False)
+        # Only what was opened is analysed here; the rest counts once the user has run Analyze
+        self.analyze_batch([anchor_doc_id, incoming_doc_id], run_ocr=False)
 
         source_peers = [d for d in source_pack_doc_ids if d != incoming_doc_id and d in self._embeddings]
         target_peers = [d for d in target_pack_doc_ids if d in self._embeddings]

@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from telethon.sessions import StringSession  # noqa: E402
 
 from app import telegram_service  # noqa: E402
+from app.analysis_service import AnalysisService  # noqa: E402
 from app.main import app  # noqa: E402
 
 USERS = {"alice": 111, "bob": 222}
@@ -149,6 +150,14 @@ class HostedIsolationTest(unittest.TestCase):
         asyncio.run(manager.ensure_originals(["900001", "../escape"]))
         self.assertEqual(downloads, ["900001"])
         self.assertEqual(cached.read_bytes(), b"sticker")
+
+    def test_opening_a_sticker_does_not_analyse_the_library(self) -> None:
+        service = AnalysisService()
+        analysed: list[str] = []
+        service.analyze_batch = lambda ids, run_ocr=True: analysed.extend(ids) or {}
+        self.assertEqual(service.find_similar("1", ["2", "3", "4"]), [])
+        service.suggest_replacements("1", "2", ["3", "4"], ["5", "6"])
+        self.assertEqual(analysed, ["1", "1", "2"])
 
     def test_cookie_restores_the_session_after_a_restart(self) -> None:
         alice = self.sign_in("alice")
