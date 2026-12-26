@@ -65,6 +65,7 @@ import {
 import { AuthScreen } from './components/AuthScreen';
 import { BoardColumn } from './components/BoardColumn';
 import { BoardSkeleton } from './components/BoardSkeleton';
+import { DialogSkeleton, PageSkeleton } from './components/Skeletons';
 import { InspectorPanel } from './components/InspectorPanel';
 import { PackSelectorModal } from './components/PackSelectorModal';
 import {
@@ -186,7 +187,10 @@ export function App() {
   const [loadingPacks, setLoadingPacks] = useState(false);
   const [restoringCount, setRestoringCount] = useState(0);
   const [openedCount, setOpenedCount] = useState(0);
-  const [thumbProgress, setThumbProgress] = useState<{ done: number; total: number } | null>(null);
+  const [listLoaded, setListLoaded] = useState(false);
+  const prefetchedRef = useRef<Map<string, { at: number; opened: Promise<LoadedPack[]> }>>(new Map());
+  const studioLoadedRef = useRef(false);
+  const [thumbProgress, setThumbProgress] = useState<{ done: number; total: number; secondsLeft: number | null } | null>(null);
   const hasEditsRef = useRef(false);
 
   // Live snapshot vs editable draft + undo/redo
@@ -304,10 +308,28 @@ export function App() {
     );
   };
 
-  // Studio state belongs to the signed-in account, so it loads once there is one
+  // Studio state belongs to the signed-in account: the cached copy shows until the server answers
   useEffect(() => {
-    if (auth?.connected) api.getStudioState().then(setStudioState).catch(() => {});
+    const userId = auth?.user?.id;
+    if (!auth?.connected) return;
+    studioLoadedRef.current = false;
+    void (async () => {
+      const cached = userId ? await readCached<StudioStateResponse>(`studio:${userId}`) : null;
+      if (cached && !studioLoadedRef.current) setStudioState(cached);
+      try {
+        const fresh = await api.getStudioState();
+        studioLoadedRef.current = true;
+        setStudioState(fresh);
+      } catch {
+        // the cached copy stays on screen
+      }
+    })();
   }, [auth?.connected, auth?.user?.id]);
+
+  useEffect(() => {
+    const userId = auth?.user?.id;
+    if (userId && studioLoadedRef.current) void writeCached(`studio:${userId}`, studioState);
+  }, [auth?.user?.id, studioState]);
 
   // Initial auth check: show what this browser remembers, then confirm with the server
   useEffect(() => {
@@ -338,6 +360,11 @@ export function App() {
     void clearCache();
     setPacks([]);
     setLivePacks([]);
+    setAvailablePacks([]);
+    setStudioState({ favourites: [], collections: [], retained_duplicates: [] });
+    studioLoadedRef.current = false;
+    prefetchedRef.current.clear();
+    setListLoaded(false);
   };
 
   const showCachedPacks = async (cached: LoadedPack[]) => {
@@ -373,6 +400,88 @@ export function App() {
     }
   };
 
+  const rememberPackList = (list: PackSummary[], userId = auth?.user?.id) => {
+    setAvailablePacks(list);
+    if (userId) void writeCached(`list:${userId}`, list);
+    // Warm the covers so the pack picker opens with its pictures in place
+    setTimeout(() => {
+      for (const item of list.slice(0, 24)) {
+        if (item.icon_url) new Image().src = item.icon_url;
+      }
+    }, 1500);
+  };
+
+  const refreshPackList = () => {
+    api.listPacks().then((list) => rememberPackList(list)).catch(() => {});
+  };
+
+  /** Ticking a pack in the picker starts fetching it, so it is ready when Open is pressed. */
+  const prefetchPack = (slug: string) => {
+    if (packs.some((p) => p.short_name === slug) || prefetchedRef.current.has(slug)) return;
+    const opened = api.loadPacks([slug]);
+    prefetchedRef.current.set(slug, { at: Date.now(), opened });
+    opened
+      .then(async ([pack]) => {
+        const ids = pack.stickers.map((s) => s.doc_id).filter((id) => !thumbCacheRef.current.has(id));
+        const stored = await readCachedThumbs(ids);
+        for (const [id, url] of Object.entries(stored)) thumbCacheRef.current.set(id, url);
+        const missing = ids.filter((id) => !stored[id]);
+        for (let i = 0; i < missing.length; i += 24) {
+          const { thumbs } = await api.fetchPackThumbs(slug, missing.slice(i, i + 24));
+          for (const [id, url] of Object.entries(thumbs)) thumbCacheRef.current.set(id, url);
+          void writeCachedThumbs(thumbs);
+        }
+      })
+      .catch(() => prefetchedRef.current.delete(slug));
+  };
+
+  const withThumbs = (pack: LoadedPack): LoadedPack => ({
+    ...pack,
+    stickers: pack.stickers.map((s) => ({ ...s, preview_url: thumbCacheRef.current.get(s.doc_id) || s.preview_url })),
+  });
+
+  /** Put a pack the server just changed on screen, keeping the pictures already downloaded. */
+  const adoptPack = (pack: LoadedPack, append = false) => {
+    const painted = withThumbs(pack);
+    const apply = (list: LoadedPack[]) =>
+      list.some((p) => p.short_name === painted.short_name)
+        ? list.map((p) => (p.short_name === painted.short_name ? painted : p))
+        : append
+          ? [...list, painted]
+          : list;
+    setLivePacks(apply);
+    setPacks(apply);
+    void streamPackThumbs([painted], true);
+  };
+
+  /** Rename and cover changes show at once; the draft's sticker order is left alone. */
+  const updatePackMeta = async (
+    slug: string,
+    optimistic: Partial<Pick<LoadedPack, 'title' | 'icon_url'>>,
+    request: () => Promise<LoadedPack>
+  ) => {
+    const before = packs.find((p) => p.short_name === slug);
+    const patch = (meta: Partial<LoadedPack>) => {
+      const apply = <T extends { short_name: string }>(list: T[]) =>
+        list.map((p) => (p.short_name === slug ? { ...p, ...meta } : p));
+      setPacks(apply);
+      setLivePacks(apply);
+      setAvailablePacks(apply);
+      setPackActionTarget((target) =>
+        target?.pack?.short_name === slug ? { ...target, pack: { ...target.pack, ...meta } } : target
+      );
+    };
+    patch(optimistic);
+    try {
+      const { title, icon_url, has_custom_cover, live_hash } = await request();
+      patch({ title, icon_url, has_custom_cover, live_hash });
+    } catch (err) {
+      if (before) patch({ title: before.title, icon_url: before.icon_url });
+      showToast(err instanceof Error ? err.message : 'Could not save that change');
+      throw err;
+    }
+  };
+
   // Saved packs are opened straight away; the full list only feeds the selector and can arrive later
   const restorePacks = async (userId?: number) => {
     const saved = getSavedPackSlugs(userId);
@@ -381,9 +490,13 @@ export function App() {
     const usable = cached && cached.length > 0 && saved.every((slug) => cached.some((p) => p.short_name === slug));
     if (usable) await showCachedPacks(cached);
     const opening = saved.length === 0 ? Promise.resolve(false) : usable ? refreshQuietly(saved) : handleLoadPacks(saved, false, userId);
+    if (userId) {
+      const cachedList = await readCached<PackSummary[]>(`list:${userId}`);
+      if (cachedList) setAvailablePacks(cachedList);
+    }
     try {
       const list = await api.listPacks();
-      setAvailablePacks(list);
+      rememberPackList(list, userId);
       // With a cached board on screen, a failed refresh only needs its error message
       if (!(await opening) && !usable) {
         // A saved pack may have been deleted since the last visit
@@ -399,6 +512,7 @@ export function App() {
       showToast(err instanceof Error ? err.message : 'Failed to list packs');
     } finally {
       setRestoringCount(0);
+      setListLoaded(true);
     }
   };
 
@@ -468,8 +582,9 @@ export function App() {
   }, []);
 
   const streamPackThumbs = useCallback(
-    async (loadedPacks: LoadedPack[]) => {
-      const token = ++thumbStreamTokenRef.current;
+    async (loadedPacks: LoadedPack[], alongside = false) => {
+      // A single changed pack streams next to the current load instead of cancelling it
+      const token = alongside ? thumbStreamTokenRef.current : ++thumbStreamTokenRef.current;
       // First apply any already-cached thumbs instantly
       const instantHits: Record<string, string> = {};
       const jobs: Array<{ slug: string; docIds: string[]; depth: number }> = [];
@@ -498,7 +613,13 @@ export function App() {
 
       const total = jobs.reduce((sum, job) => sum + job.docIds.length, 0);
       let done = 0;
-      setThumbProgress({ done, total });
+      const startedAt = Date.now();
+      const report = () => {
+        if (alongside || thumbStreamTokenRef.current !== token) return;
+        const secondsLeft = done > 0 ? Math.ceil(((Date.now() - startedAt) / done) * (total - done) / 1000) : null;
+        setThumbProgress({ done, total, secondsLeft });
+      };
+      report();
       let cursor = 0;
       const worker = async () => {
         while (cursor < jobs.length) {
@@ -520,11 +641,11 @@ export function App() {
             if (thumbStreamTokenRef.current === token) applyThumbMap(fallback);
           }
           done += job.docIds.length;
-          if (thumbStreamTokenRef.current === token) setThumbProgress({ done, total });
+          report();
         }
       };
       await Promise.all(Array.from({ length: WORKERS }, worker));
-      if (thumbStreamTokenRef.current === token) setThumbProgress(null);
+      if (!alongside && thumbStreamTokenRef.current === token) setThumbProgress(null);
     },
     [applyThumbMap]
   );
@@ -549,7 +670,10 @@ export function App() {
       const loaded = (
         await Promise.all(
           shortNames.map(async (slug) => {
-            const opened = await api.loadPacks([slug], forceRefresh);
+            const ready = prefetchedRef.current.get(slug);
+            prefetchedRef.current.delete(slug);
+            const usePrefetched = !forceRefresh && ready && Date.now() - ready.at < 120_000;
+            const opened = await (usePrefetched ? ready.opened : api.loadPacks([slug], forceRefresh));
             setOpenedCount((count) => count + 1);
             return opened;
           })
@@ -559,8 +683,8 @@ export function App() {
         loaded.map((p) => p.short_name),
         explicitUserId ?? auth?.user?.id
       );
-      setLivePacks(clonePacks(loaded));
-      setPacks(clonePacks(loaded));
+      setLivePacks(clonePacks(loaded.map(withThumbs)));
+      setPacks(clonePacks(loaded.map(withThumbs)));
       setRemovedDocIds([]);
       setHistoryPast([]);
       setHistoryFuture([]);
@@ -1340,11 +1464,17 @@ export function App() {
     const seedDocs = selectedIds
       .map((k) => stickerLookup.get(k)?.sticker.doc_id)
       .filter((x): x is string => Boolean(x));
-    const updated = await api.createCollection(newCollectionName.trim(), color, seedDocs);
-    setStudioState(updated);
+    const name = newCollectionName.trim();
     setNewCollectionName('');
     setCreatingCol(false);
-    showToast(`Created collection "${newCollectionName.trim()}"`);
+    showToast(`Created collection "${name}"`);
+    await saveStudio(
+      (state) => ({
+        ...state,
+        collections: [...state.collections, { id: `col-pending-${Date.now()}`, name, color, doc_ids: seedDocs }],
+      }),
+      () => api.createCollection(name, color, seedDocs)
+    );
   };
 
   const handleAddToCollection = async (collectionId: string, keys: string[]) => {
@@ -2426,7 +2556,7 @@ export function App() {
               onDragEnd={handleDragEnd}
             >
               {navSection === 'organize' ? (
-                <Suspense fallback={null}>
+                <Suspense fallback={<PageSkeleton />}>
                   <AutoOrganizePage
                     packs={visibleLoadedPacks}
                     selectedDocIds={selectedIds
@@ -2470,7 +2600,7 @@ export function App() {
                     onPackCreatedLive={(created) => {
                       setLivePacks((prev) => [...prev, created]);
                       setPacks((prev) => [...prev, created]);
-                      api.listPacks().then(setAvailablePacks).catch(() => {});
+                      refreshPackList();
                     }}
                     onAnalysisCorrected={(docId, patch) => {
                       setAnalysisMap((prev) =>
@@ -2481,7 +2611,7 @@ export function App() {
                   />
                 </Suspense>
               ) : navSection === 'duplicates' ? (
-                <Suspense fallback={null}>
+                <Suspense fallback={<PageSkeleton />}>
                   <DuplicatesPage
                     allDocIds={allDocIds}
                     packs={visibleLoadedPacks}
@@ -2829,14 +2959,12 @@ export function App() {
           onToggleFavourite={() => handleToggleFav(ctxInfo.sticker.doc_id)}
           onAddToCollection={(colId) => handleAddToCollection(colId, [contextMenu.key])}
           onSetAsCover={async () => {
-            try {
-              const updated = await api.setPackCoverSticker(ctxPack.short_name, ctxInfo.sticker.doc_id);
-              setLivePacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
-              setPacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
-              showToast(`Updated cover for "${ctxPack.title}"`);
-            } catch (err) {
-              showToast(err instanceof Error ? err.message : 'Failed to set cover');
-            }
+            await updatePackMeta(ctxPack.short_name, { icon_url: ctxInfo.sticker.preview_url }, () =>
+              api.setPackCoverSticker(ctxPack.short_name, ctxInfo.sticker.doc_id)
+            ).then(
+              () => showToast(`Updated cover for "${ctxPack.title}"`),
+              () => {}
+            );
           }}
           onCopyToPack={(slug) => handleCopyToPack([contextMenu.key], slug)}
           onMoveToPack={(slug) => handleMoveToPack([contextMenu.key], slug)}
@@ -2847,7 +2975,7 @@ export function App() {
 
       {/* Full-Size Preview Modal (Static / Animated .tgs / Video .webm) */}
       {previewInfo && previewPack && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<DialogSkeleton />}>
           <FullPreviewModal
             sticker={previewInfo.sticker}
             packTitle={previewPack.title}
@@ -2876,17 +3004,12 @@ export function App() {
             }}
             onToggleFavourite={() => handleToggleFav(previewInfo.sticker.doc_id)}
             onSetAsCover={async () => {
-              try {
-                const updated = await api.setPackCoverSticker(
-                  previewPack.short_name,
-                  previewInfo.sticker.doc_id
-                );
-                setLivePacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
-                setPacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
-                showToast(`Updated cover for "${previewPack.title}"`);
-              } catch (err) {
-                showToast(err instanceof Error ? err.message : 'Failed to set cover');
-              }
+              await updatePackMeta(previewPack.short_name, { icon_url: previewInfo.sticker.preview_url }, () =>
+                api.setPackCoverSticker(previewPack.short_name, previewInfo.sticker.doc_id)
+              ).then(
+                () => showToast(`Updated cover for "${previewPack.title}"`),
+                () => {}
+              );
             }}
           />
         </Suspense>
@@ -2894,7 +3017,7 @@ export function App() {
 
       {/* Pack Actions Modal */}
       {packActionTarget && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<DialogSkeleton />}>
           <PackActionsModal
             pack={packActionTarget.pack}
             allPacks={packs}
@@ -2903,20 +3026,17 @@ export function App() {
               .filter((x): x is string => Boolean(x))}
             initialTab={packActionTarget.tab}
             onClose={() => setPackActionTarget(null)}
-            onPackUpdated={(updated) => {
-              setLivePacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
-              setPacks((prev) => prev.map((p) => (p.short_name === updated.short_name ? updated : p)));
-            }}
+            onPackUpdated={(updated) => adoptPack(updated)}
             onPackCreated={(created) => {
-              setLivePacks((prev) => [...prev, created]);
-              setPacks((prev) => [...prev, created]);
-              api.listPacks().then(setAvailablePacks).catch(() => {});
+              adoptPack(created, true);
+              refreshPackList();
             }}
+            onMetaChange={updatePackMeta}
             onPackDeleted={(slug) => {
               setLivePacks((prev) => prev.filter((p) => p.short_name !== slug));
               setPacks((prev) => prev.filter((p) => p.short_name !== slug));
               if (focusedPackSlug === slug) setNavSection('library');
-              api.listPacks().then(setAvailablePacks).catch(() => {});
+              refreshPackList();
             }}
             onRefreshPack={handleRefreshSinglePack}
             onToast={showToast}
@@ -2928,6 +3048,8 @@ export function App() {
       {showPackSelector && (
         <PackSelectorModal
           packs={availablePacks}
+          listLoading={!listLoaded && availablePacks.length === 0}
+          onPick={prefetchPack}
           initialSelected={packs.map((p) => p.short_name)}
           loading={loadingPacks}
           onLoad={(slugs) => handleLoadPacks(slugs, false)}
@@ -2999,7 +3121,7 @@ export function App() {
 
       {/* Auto-Sort Modal */}
       {showAutoSort && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<DialogSkeleton />}>
           <AutoSortModal
             packs={visibleLoadedPacks.filter((p) => p.is_owned)}
             onClose={() => setShowAutoSort(false)}
@@ -3010,7 +3132,7 @@ export function App() {
 
       {/* Sync / Backups Modal */}
       {applyModalTab && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<DialogSkeleton />}>
           <ApplyModal
             packs={packs}
             livePacks={livePacks}
@@ -3042,6 +3164,7 @@ export function App() {
         <div className="fixed bottom-16 right-6 z-40 px-3 py-2 rounded-xl bg-[#141418] border border-white/[0.1] text-[11px] font-mono-code text-[#C4C6BC] tabular-nums flex items-center gap-2 pointer-events-none">
           <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D7FA79]" />
           Stickers {thumbProgress.done}/{thumbProgress.total}
+            {thumbProgress.secondsLeft ? ` · about ${thumbProgress.secondsLeft}s left` : ''}
         </div>
       )}
 
