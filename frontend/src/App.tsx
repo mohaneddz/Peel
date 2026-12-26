@@ -384,8 +384,9 @@ export function App() {
       const token = ++thumbStreamTokenRef.current;
       // First apply any already-cached thumbs instantly
       const instantHits: Record<string, string> = {};
-      const jobs: Array<{ slug: string; docIds: string[] }> = [];
-      const CHUNK = 45;
+      const jobs: Array<{ slug: string; docIds: string[]; depth: number }> = [];
+      const CHUNK = 24;
+      const WORKERS = 6;
       for (const p of loadedPacks) {
         const missing: string[] = [];
         for (const s of p.stickers) {
@@ -397,19 +398,21 @@ export function App() {
           }
         }
         for (let i = 0; i < missing.length; i += CHUNK) {
-          jobs.push({ slug: p.short_name, docIds: missing.slice(i, i + CHUNK) });
+          jobs.push({ slug: p.short_name, docIds: missing.slice(i, i + CHUNK), depth: i });
         }
       }
+      // The first rows of every pack are what is on screen, so fetch those before anything deeper
+      jobs.sort((a, b) => a.depth - b.depth);
       if (Object.keys(instantHits).length > 0) {
         applyThumbMap(instantHits);
       }
       if (jobs.length === 0) return;
 
-      // Run sequentially (1 worker, 45 stickers/batch) so serverless Lambdas on
-      // different outbound IPs NEVER connect simultaneously with the same Telegram session!
+      let cursor = 0;
       const worker = async () => {
-        for (const job of jobs) {
+        while (cursor < jobs.length) {
           if (thumbStreamTokenRef.current !== token) return;
+          const job = jobs[cursor++];
           try {
             const res = await api.fetchPackThumbs(job.slug, job.docIds);
             if (thumbStreamTokenRef.current !== token) return;
@@ -424,7 +427,7 @@ export function App() {
           }
         }
       };
-      await worker();
+      await Promise.all(Array.from({ length: WORKERS }, worker));
     },
     [applyThumbMap]
   );
@@ -448,7 +451,7 @@ export function App() {
       if (loaded.length > 0) setFocusedPackSlug(loaded[0].short_name);
       setShowPackSelector(false);
 
-      // Stream batched tiny thumbnails immediately (instant on Vercel!)
+      // Stream batched tiny thumbnails immediately
       void streamPackThumbs(loaded);
 
       // Check for matching auto-saved local draft

@@ -163,7 +163,7 @@ export const StickerTile: React.FC<StickerTileProps> = React.memo(({
             className="max-w-full max-h-full object-contain transition-transform duration-150 group-hover:scale-[1.04] pointer-events-none"
           />
         ) : (
-          <div className="w-[72%] h-[72%] rounded-xl bg-white/[0.05] animate-pulse" />
+          <div className="h-[80%] max-w-full aspect-square rounded-xl bg-white/[0.05] animate-pulse" />
         )}
       </div>
 
