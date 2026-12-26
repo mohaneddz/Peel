@@ -25,6 +25,10 @@ import type { LoadedPack } from '../types';
 
 type PackTab = 'manage' | 'duplicate' | 'merge' | 'split' | 'create' | 'delete';
 
+const QUICK_ACTION =
+  'h-16 px-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] font-semibold text-white whitespace-nowrap flex flex-col items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-40';
+const ROW_BUTTON = 'h-9 px-4 rounded-xl text-xs flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer';
+
 interface PackActionsModalProps {
   pack: LoadedPack | null;
   allPacks: LoadedPack[];
@@ -123,7 +127,7 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-[#111114] border border-white/[0.1] rounded-3xl shadow-2xl flex flex-col max-h-[88vh] overflow-hidden">
+      <div className="w-full max-w-2xl bg-[#111114] border border-white/[0.1] rounded-3xl shadow-2xl flex flex-col h-[40rem] max-h-[88vh] overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between">
           <div className="flex items-center gap-3 min-w-0">
@@ -180,7 +184,7 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
               key={id}
               type="button"
               onClick={() => { setTab(id); setError(null); }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer ${id === 'delete' ? 'ml-auto' : ''} ${
                 tab === id
                   ? id === 'delete'
                     ? 'bg-rose-500 text-white'
@@ -205,52 +209,52 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
           {tab === 'manage' && pack && (
             <>
               {/* Quick Link & Export Actions */}
-              <div className="flex flex-wrap gap-2">
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     navigator.clipboard.writeText(`https://t.me/addstickers/${pack.short_name}`);
                     onToast('Copied pack link!');
                   }}
-                  className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                  className={QUICK_ACTION}
                 >
-                  <Copy className="w-3.5 h-3.5 text-[#D7FA79]" />
-                  Copy Link
+                  <Copy className="w-4 h-4 text-[#D7FA79]" />
+                  Copy link
                 </button>
                 <a
                   href={`https://t.me/addstickers/${pack.short_name}`}
                   target="_blank"
                   rel="noreferrer"
-                  className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-semibold text-white flex items-center gap-1.5"
+                  className={QUICK_ACTION}
                 >
-                  <ExternalLink className="w-3.5 h-3.5 text-[#D7FA79]" />
-                  Open in Telegram
+                  <ExternalLink className="w-4 h-4 text-[#D7FA79]" />
+                  Open
                 </a>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => runAction(() => exportPackAsPosterPng(pack))}
-                  className="px-3 py-2 rounded-xl bg-[#D7FA79]/15 hover:bg-[#D7FA79]/25 border border-[#D7FA79]/40 text-xs font-bold text-[#D7FA79] flex items-center gap-1.5 cursor-pointer"
+                  className={QUICK_ACTION}
                 >
-                  <ImageDown className="w-3.5 h-3.5" />
-                  Export Poster PNG
+                  <ImageDown className="w-4 h-4 text-[#D7FA79]" />
+                  Poster PNG
                 </button>
                 <a
                   href={`/api/packs/${encodeURIComponent(pack.short_name)}/export`}
                   download
-                  className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-semibold text-white flex items-center gap-1.5"
+                  className={QUICK_ACTION}
                 >
-                  <Archive className="w-3.5 h-3.5 text-[#D7FA79]" />
-                  Export ZIP
+                  <Archive className="w-4 h-4 text-[#D7FA79]" />
+                  ZIP export
                 </a>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => runAction(() => onRefreshPack(pack.short_name))}
-                  className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                  className={QUICK_ACTION}
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 text-[#D7FA79] ${busy ? 'animate-spin' : ''}`} />
-                  Refresh Pack
+                  <RefreshCw className={`w-4 h-4 text-[#D7FA79] ${busy ? 'animate-spin' : ''}`} />
+                  Refresh
                 </button>
               </div>
 
@@ -281,7 +285,7 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
                             onToast(`Renamed to "${updated.title}"`);
                           })
                         }
-                        className="px-4 py-2 rounded-xl bg-[#D7FA79] hover:bg-[#E3FF94] disabled:opacity-40 text-[#141512] text-xs font-extrabold cursor-pointer"
+                        className={`${ROW_BUTTON} bg-[#D7FA79] hover:bg-[#E3FF94] disabled:opacity-40 text-[#141512] font-extrabold`}
                       >
                         Save Title
                       </button>
@@ -296,8 +300,8 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
                     <p className="text-[11px] text-[#8A8C84]">
                       Upload any image and Peel automatically converts it to Telegram's 100×100 PNG (&le;128 KB) cover spec. You can also right-click any sticker to set it as the cover.
                     </p>
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <label className="px-4 py-2 rounded-xl bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className={`${ROW_BUTTON} bg-[#D7FA79] hover:bg-[#E3FF94] text-[#141512] font-extrabold`}>
                         <Upload className="w-3.5 h-3.5" />
                         Upload Custom Cover
                         <input
@@ -326,7 +330,7 @@ export const PackActionsModal: React.FC<PackActionsModalProps> = ({
                             onToast('Reset pack cover to default (first sticker)');
                           })
                         }
-                        className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-semibold text-[#E2E4DC] flex items-center gap-1.5 cursor-pointer"
+                        className={`${ROW_BUTTON} bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] font-semibold text-[#E2E4DC]`}
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         Reset to Default
