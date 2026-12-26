@@ -3,11 +3,14 @@ import { Check, Link2, Loader2, Search, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
 import type { LoadedPack, PackSummary } from '../types';
 import { PeelCrownDoodle } from './PeelBrand';
+import { PackCardSkeletons } from './Skeletons';
 
 interface PackSelectorModalProps {
   packs: PackSummary[];
   initialSelected: string[];
   loading: boolean;
+  listLoading: boolean;
+  onPick: (shortName: string) => void;
   onLoad: (shortNames: string[]) => void;
   onImportedPack: (pack: LoadedPack) => void;
   onClose?: () => void;
@@ -44,6 +47,8 @@ export const PackSelectorModal: React.FC<PackSelectorModalProps> = ({
   packs,
   initialSelected,
   loading,
+  listLoading,
+  onPick,
   onLoad,
   onImportedPack,
   onClose,
@@ -81,6 +86,7 @@ export const PackSelectorModal: React.FC<PackSelectorModalProps> = ({
   }, [regularPacks, query]);
 
   const toggle = (slug: string) => {
+    if (!selected.includes(slug)) onPick(slug);
     setSelected((prev) =>
       prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]
     );
@@ -210,7 +216,8 @@ export const PackSelectorModal: React.FC<PackSelectorModalProps> = ({
               </button>
             );
           })}
-          {filtered.length === 0 && (
+          {listLoading && <PackCardSkeletons />}
+          {!listLoading && filtered.length === 0 && (
             <div className="col-span-full py-14 text-center text-xs text-[#8A8C84]">
               No sticker packs match "{query}"
             </div>
