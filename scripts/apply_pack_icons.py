@@ -32,7 +32,23 @@ def discover_icons(icons_dir: Path) -> list[Path]:
     return files
 
 
-def apply_via_http(api_base: str, icons: list[Path], dry_run: bool) -> int:
+def index_packs(packs: list[tuple[str, str]]) -> dict[str, str]:
+    """Map lowercase titles and short names to short names. Short names win a clash."""
+    by_title = {title.lower(): short_name for title, short_name in packs}
+    return by_title | {short_name.lower(): short_name for _, short_name in packs}
+
+
+def parse_aliases(pairs: list[str]) -> dict[str, str]:
+    aliases = {}
+    for pair in pairs:
+        icon_name, separator, pack = pair.partition("=")
+        if not separator or not pack:
+            raise ValueError(f"--map expects ICON=PACK, got: {pair}")
+        aliases[icon_name.lower()] = pack.lower()
+    return aliases
+
+
+def apply_via_http(api_base: str, icons: list[Path], aliases: dict[str, str], dry_run: bool) -> int:
     base = api_base.rstrip("/")
     status_req = urllib.request.Request(f"{base}/api/auth/status")
     with urllib.request.urlopen(status_req, timeout=15) as resp:
@@ -45,11 +61,11 @@ def apply_via_http(api_base: str, icons: list[Path], dry_run: bool) -> int:
     packs_req = urllib.request.Request(f"{base}/api/packs")
     with urllib.request.urlopen(packs_req, timeout=30) as resp:
         packs = json.loads(resp.read().decode("utf-8"))
-    by_lower = {p["short_name"].lower(): p["short_name"] for p in packs}
+    by_name = index_packs([(p["title"], p["short_name"]) for p in packs])
 
     applied = 0
     for icon in icons:
-        target = by_lower.get(icon.stem.lower())
+        target = by_name.get(aliases.get(icon.stem.lower(), icon.stem.lower()))
         if not target:
             print(f"[SKIP] {icon.stem}: pack not found on signed-in account")
             continue
@@ -85,6 +101,7 @@ async def apply_via_telethon(
     icons: list[Path],
     session_path: Path,
     session_string: str | None,
+    aliases: dict[str, str],
     dry_run: bool,
 ) -> int:
     sys.path.insert(0, str(ROOT / "backend"))
@@ -101,11 +118,13 @@ async def apply_via_telethon(
         me = await client.get_me()
         print(f"Connected to Telegram as {me.first_name} (@{me.username})")
         all_sets = await client(functions.messages.GetAllStickersRequest(hash=0))
-        by_lower = {s.short_name.lower(): s for s in all_sets.sets}
+        by_name = index_packs([(s.title, s.short_name) for s in all_sets.sets if s.creator])
+        by_short_name = {s.short_name: s for s in all_sets.sets}
 
         applied = 0
         for icon in icons:
-            st = by_lower.get(icon.stem.lower())
+            target = by_name.get(aliases.get(icon.stem.lower(), icon.stem.lower()))
+            st = by_short_name.get(target)
             if st is None:
                 print(f"[SKIP] {icon.stem}: pack not found on account")
                 continue
@@ -148,10 +167,13 @@ def main() -> int:
     parser.add_argument("--api-hash", help="Telegram API hash")
     parser.add_argument("--session-string", help="Optional Telethon StringSession")
     parser.add_argument("--session-path", type=Path, default=DEFAULT_LOCAL_SESSION)
+    parser.add_argument("--map", action="append", default=[], metavar="ICON=PACK",
+                        help="Apply an icon to a pack whose title or short name differs from the file name")
     parser.add_argument("--dry-run", action="store_true", help="List planned uploads without calling Telegram")
     args = parser.parse_args()
 
     icons = discover_icons(args.icons_dir)
+    aliases = parse_aliases(args.map)
     if args.dry_run and not args.api_base and not args.api_json and not args.api_id:
         for icon in icons:
             print(f"[DRY-RUN] Ready: {icon.stem} <- {icon.name} ({icon.stat().st_size} bytes)")
@@ -159,7 +181,7 @@ def main() -> int:
         return 0
 
     if args.api_base:
-        count = apply_via_http(args.api_base, icons, args.dry_run)
+        count = apply_via_http(args.api_base, icons, aliases, args.dry_run)
         print(f"Done ({count}/{len(icons)} packs processed via {args.api_base}).")
         return 0
 
@@ -173,7 +195,7 @@ def main() -> int:
         parser.error("Provide --api-base OR --api-json (or --api-id and --api-hash).")
 
     count = asyncio.run(
-        apply_via_telethon(api_id, api_hash, icons, args.session_path, args.session_string, args.dry_run)
+        apply_via_telethon(api_id, api_hash, icons, args.session_path, args.session_string, aliases, args.dry_run)
     )
     print(f"Done ({count}/{len(icons)} packs processed via Telethon).")
     return 0
